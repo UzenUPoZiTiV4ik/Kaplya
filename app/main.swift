@@ -1,0 +1,230 @@
+import AppKit
+import Carbon.HIToolbox
+import ScreenCaptureKit
+import UniformTypeIdentifiers
+
+enum Clipboard {
+    static func write(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    static func write(png: Data) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(png, forType: .png)
+    }
+}
+
+/// A PNG that opens in its real size on Retina screens.
+func encodePNG(_ image: CGImage, scale: CGFloat) -> Data? {
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+    let density = 72 * scale
+    CGImageDestinationAddImage(destination, image, [kCGImagePropertyDPIWidth: density, kCGImagePropertyDPIHeight: density] as CFDictionary)
+    return CGImageDestinationFinalize(destination) ? data as Data : nil
+}
+
+/// Borderless windows refuse the keyboard unless they say otherwise.
+private final class OverlayWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+@MainActor
+final class App: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var hotKey: EventHotKeyRef?
+    private var window: NSWindow?
+    private var isCapturing = false
+    private var previousApp: NSRunningApplication?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let index = CommandLine.arguments.firstIndex(of: "--demo"), CommandLine.arguments.count > index + 1 {
+            return openDemo(CommandLine.arguments[index + 1])
+        }
+        // Without windows macOS may think nobody needs us and quit the app silently.
+        ProcessInfo.processInfo.disableAutomaticTermination("waits for the shortcut")
+        installMenu()
+        installHotKey()
+        TextTools.warmUp()
+        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+    }
+
+    private func installMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "drop.halffull", accessibilityDescription: "Капля")
+        let menu = NSMenu()
+        let shoot = NSMenuItem(title: "Сделать снимок", action: #selector(capture), keyEquivalent: "e")
+        shoot.keyEquivalentModifierMask = [.command]
+        shoot.target = self
+        menu.addItem(shoot)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        item.menu = menu
+        statusItem = item
+    }
+
+    /// The system calls us only when ⌘E is pressed: no polling and no access to other keys.
+    private func installHotKey() {
+        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+            let app = Unmanaged<App>.fromOpaque(context!).takeUnretainedValue()
+            MainActor.assumeIsolated { app.capture() }
+            return noErr
+        }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let status = RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(cmdKey), EventHotKeyID(signature: 0x4B50_4C59, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        if status != noErr { NSLog("Kaplya: ⌘E is taken by another app (\(status))") }
+    }
+
+    @objc func capture() {
+        guard window == nil, !isCapturing else { return }
+        guard CGPreflightScreenCaptureAccess() else { return askForAccess() }
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
+        isCapturing = true
+        previousApp = NSWorkspace.shared.frontmostApplication
+        Task {
+            defer { isCapturing = false }
+            do {
+                let image = try await shoot(screen)
+                guard let picture = Picture(image) else { return }
+                open(picture, on: screen, mouse: mouse)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func shoot(_ screen: NSScreen) async throws -> CGImage {
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let settings = SCScreenshotConfiguration()
+        settings.width = Int(screen.frame.width * screen.backingScaleFactor)
+        settings.height = Int(screen.frame.height * screen.backingScaleFactor)
+        settings.showsCursor = false
+        // Asking for a rectangle skips listing every open window, which took most of the time.
+        let output = try await SCScreenshotManager.captureScreenshot(rect: CGDisplayBounds(number ?? CGMainDisplayID()), configuration: settings)
+        guard let image = output.sdrImage else { throw CocoaError(.featureUnsupported) }
+        return image
+    }
+
+    private func askForAccess() {
+        CGRequestScreenCaptureAccess()
+        let alert = NSAlert()
+        alert.messageText = "Капле нужен доступ к экрану"
+        alert.informativeText = "Включи Kaplya в разделе «Запись экрана», потом перезапусти её. Если она уже включена, это разрешение от прошлой сборки: удали её из списка кнопкой «−» и добавь заново."
+        alert.addButton(withTitle: "Открыть настройки")
+        alert.addButton(withTitle: "Потом")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        }
+    }
+
+    private func open(_ picture: Picture, on screen: NSScreen, mouse: CGPoint) {
+        let overlay = OverlayWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        overlay.level = .screenSaver
+        overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        overlay.animationBehavior = .none
+        overlay.setFrame(screen.frame, display: false)
+        show(picture, in: overlay, size: screen.frame.size, mouse: CGPoint(x: mouse.x - screen.frame.minX, y: screen.frame.maxY - mouse.y))
+        NSApp.activate()
+    }
+
+    private func show(_ picture: Picture, in window: NSWindow, size: CGSize, mouse: CGPoint) {
+        let session = Session(picture: picture, size: size)
+        let canvas = Canvas(session: session) { [weak self] in self?.finish($0, scale: session.scale) }
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(canvas)
+        self.window = window
+        canvas.arrive(at: mouse)
+    }
+
+    private func finish(_ outcome: Canvas.Outcome, scale: CGFloat) {
+        guard let closing = window else { return }
+        window = nil
+        let screen = closing.screen
+        closing.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.16
+            closing.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                closing.orderOut(nil)
+                closing.contentView = nil
+                // Hand the freed picture back to the system right away.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { malloc_zone_pressure_relief(nil, 0) }
+            }
+        })
+        if case .save(let image) = outcome { return save(image, scale: scale) }
+        previousApp?.activate()
+        if case .copied(let image) = outcome {
+            Task {
+                guard let png = await Task.detached(priority: .userInitiated, operation: { encodePNG(image, scale: scale) }).value else { return }
+                Clipboard.write(png: png)
+                Toast.show("Скопировано", image: image, scale: scale, on: screen)
+            }
+        }
+    }
+
+    private func save(_ image: CGImage, scale: CGFloat) {
+        let panel = NSSavePanel()
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        panel.nameFieldStringValue = "Капля \(formatter.string(from: .now)).png"
+        panel.allowedContentTypes = [.png]
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            guard let png = encodePNG(image, scale: scale) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: url)
+            Toast.show("Сохранено", image: image, scale: scale, on: NSScreen.main)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    /// Opens a picture from disk in a normal window: a way to try everything without screen access.
+    func openDemo(_ path: String) {
+        guard let source = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil), let picture = Picture(source) else {
+            FileHandle.standardError.write(Data("cannot read \(path)\n".utf8))
+            exit(1)
+        }
+        let size = CGSize(width: CGFloat(picture.width) / 2, height: CGFloat(picture.height) / 2)
+        let demo = NSWindow(contentRect: CGRect(origin: CGPoint(x: 80, y: 60), size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        demo.title = "Капля demo"
+        show(picture, in: demo, size: size, mouse: CGPoint(x: size.width / 2, y: size.height / 2))
+        #if TEST_BUILD
+        if let canvas = demo.contentView as? Canvas { Autoplay.start(canvas) }
+        #endif
+    }
+}
+
+/// `--read FILE` prints the recognized text and its translation with timings.
+func readFromTerminal(_ path: String) async {
+    guard let source = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil), let picture = Picture(source) else { return print("cannot read \(path)") }
+    let clock = ContinuousClock()
+    do {
+        let start = clock.now
+        let lines = try await TextTools.recognize(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        print("--- text, \(clock.now - start)\n\(Core.join(lines, flowing: false))")
+        guard let source = TextTools.detectLanguage(of: Core.join(lines, flowing: true)) else { throw TextToolError.unknownLanguage }
+        let pair = TextTools.pair(from: source, to: nil)
+        let translating = clock.now
+        let blocks = try await TextTools.translate(lines, pair)
+        print("--- \(pair.label), \(clock.now - translating)\n\(blocks.map(\.text).joined(separator: "\n"))")
+    } catch {
+        print("--- error: \(error.localizedDescription)")
+    }
+}
+
+if let index = CommandLine.arguments.firstIndex(of: "--read"), CommandLine.arguments.count > index + 1 {
+    await readFromTerminal(CommandLine.arguments[index + 1])
+} else {
+    let app = NSApplication.shared
+    let delegate = App()
+    app.delegate = delegate
+    app.setActivationPolicy(CommandLine.arguments.contains("--demo") ? .regular : .accessory)
+    withExtendedLifetime(delegate) { app.run() }
+}

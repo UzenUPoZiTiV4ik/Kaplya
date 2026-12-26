@@ -1,0 +1,215 @@
+import AppKit
+import Observation
+
+enum Tool: UInt32, CaseIterable, Identifiable {
+    case pen = 1, marker, line, arrow, rectangle, ellipse, mosaic, text
+    var id: UInt32 { rawValue }
+
+    static let toolbar: [Tool] = [.pen, .marker, .arrow, .rectangle, .ellipse, .text, .mosaic]
+
+    var icon: String {
+        switch self {
+        case .pen: "scribble.variable"
+        case .marker: "highlighter"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .mosaic: "square.grid.3x3.fill"
+        case .text: "character.cursor.ibeam"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .pen: "Кисть"
+        case .marker: "Маркер"
+        case .line: "Линия"
+        case .arrow: "Стрелка"
+        case .rectangle: "Рамка"
+        case .ellipse: "Овал"
+        case .mosaic: "Мозаика: спрятать кусочек"
+        case .text: "Надпись"
+        }
+    }
+}
+
+struct Annotation {
+    var shape: Shape
+    var points: [Float] = []
+    var text: String?
+}
+
+enum LanguageRole { case source, target }
+
+enum TextPanel: Equatable {
+    case hidden
+    case working(String)
+    case shown(String)
+    case failed(String)
+    case needsDownload(LanguagePair)
+}
+
+/// Everything one screenshot knows about itself. It is thrown away with its window.
+@MainActor @Observable
+final class Session {
+    enum Phase { case aiming, selecting, ready }
+
+    static let palette: [UInt32] = [0xFF3B5CFF, 0xFFC933FF, 0x4A8B4DFF, 0x3BA7FFFF, 0xA995EEFF, 0xFFFFFFFF, 0x16161AFF]
+
+    let picture: Picture
+    let scale: CGFloat // picture pixels in one point
+    let size: CGSize // points
+
+    var phase = Phase.aiming
+    var frame = CGRect.zero // points, y grows downwards
+    var tool: Tool?
+    var color = Session.palette[0]
+    var thickness: CGFloat = 4
+    var panel = TextPanel.hidden
+    var showsTranslation = false
+    var annotations: [Annotation] = []
+    var undone: [Annotation] = []
+    var download: LanguagePair?
+
+    // Text on the picture. The chosen languages are nil while macOS decides.
+    var isTranslating = false // which of the two jobs the card is about
+    var chosenSource: ReadableLanguage?
+    var chosenTarget: ReadableLanguage?
+    var detected: Locale.Language?
+    var picking: LanguageRole? // the open language list
+    var selectedText = ""
+    var justCopied = false
+    /// What was read from the current selection, so translating doesn't read it again.
+    @ObservationIgnored var lines: [RecognizedLine]?
+    @ObservationIgnored private var copyCount = 0
+
+    /// The picture with translated words in place of the original ones. Drawings go on top of it,
+    /// and it is made once, because fitting the text is too slow to repeat on every mouse move.
+    @ObservationIgnored private var translated: Picture?
+    /// Where the glass is, so clicks everywhere else reach the picture.
+    @ObservationIgnored var glassAreas: [String: CGRect] = [:]
+
+    // Wired up by the canvas.
+    @ObservationIgnored var copyImage: () -> Void = {}
+    @ObservationIgnored var save: () -> Void = {}
+    @ObservationIgnored var close: () -> Void = {}
+    @ObservationIgnored var readText: () -> Void = {}
+    @ObservationIgnored var translate: () -> Void = {}
+    @ObservationIgnored var toggleTranslation: () -> Void = {}
+    @ObservationIgnored var closeText: () -> Void = {}
+    @ObservationIgnored var repaint: () -> Void = {}
+
+    init(picture: Picture, size: CGSize) {
+        self.picture = picture
+        self.size = size
+        scale = CGFloat(picture.width) / size.width
+    }
+
+    func pixels(_ rect: CGRect) -> CGRect {
+        rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    /// Copies the selected words, or everything on the card.
+    func copyText() {
+        guard case .shown(let text) = panel else { return }
+        Clipboard.write(selectedText.isEmpty ? text : selectedText)
+        copyCount += 1
+        let current = copyCount
+        justCopied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            if copyCount == current { justCopied = false }
+        }
+    }
+
+    /// A different source language has to be read again: the letters may have been misread.
+    func choose(source: ReadableLanguage?) {
+        chosenSource = source
+        lines = nil
+        if isTranslating { translate() } else { readText() }
+    }
+
+    func choose(target: ReadableLanguage) {
+        chosenTarget = target
+        translate()
+    }
+
+    func showTranslation(_ blocks: [TranslatedBlock]) {
+        translated = picture.copy { blocks.forEach(draw) }
+        showsTranslation = translated != nil
+    }
+
+    func hideTranslation() {
+        translated = nil
+        showsTranslation = false
+    }
+
+    func undo() {
+        guard let last = annotations.popLast() else { return }
+        undone.append(last)
+        repaint()
+    }
+
+    func redo() {
+        guard let next = undone.popLast() else { return }
+        annotations.append(next)
+        repaint()
+    }
+
+    /// The one place that builds the final look, so the preview and the copied picture always match.
+    func compose(_ area: CGRect, extra: Annotation? = nil) -> CGImage? {
+        let all = annotations + (extra.map { [$0] } ?? [])
+        var shapes: [Shape] = []
+        var points: [Float] = []
+        for annotation in all where annotation.text == nil {
+            var shape = annotation.shape
+            shape.first_point = UInt32(points.count / 2)
+            shape.point_count = UInt32(annotation.points.count / 2)
+            shapes.append(shape)
+            points += annotation.points
+        }
+        let area = picture.clip(area)
+        guard let buffer = (translated ?? picture).paint(area, shapes: shapes, points: points) else { return nil }
+        buffer.drawFlipped(from: area) {
+            for annotation in all {
+                guard let text = annotation.text else { continue }
+                let shape = annotation.shape
+                NSAttributedString(string: text, attributes: Session.textStyle(color: shape.color, size: CGFloat(shape.width)))
+                    .draw(at: CGPoint(x: CGFloat(shape.x0), y: CGFloat(shape.y0)))
+            }
+        }
+        return buffer.finish()
+    }
+
+    static func textStyle(color: UInt32, size: CGFloat) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: size, weight: .semibold),
+         .foregroundColor: NSColor(packed: color, space: CGColorSpace(name: CGColorSpace.sRGB)!)]
+    }
+
+    /// Replaces the original words on the picture with their translation.
+    private func draw(_ block: TranslatedBlock) {
+        let padding = block.lineHeight * 0.18
+        let plate = block.box.insetBy(dx: -padding, dy: -padding)
+        let background = picture.edgeColor(of: plate)
+        let light = background.usingColorSpace(.sRGB).map { 0.299 * $0.redComponent + 0.587 * $0.greenComponent + 0.114 * $0.blueComponent } ?? 1
+        background.setFill()
+        NSBezierPath(roundedRect: plate, xRadius: padding, yRadius: padding).fill()
+
+        var fontSize = block.lineHeight * 0.82
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        while true {
+            let style: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
+                .foregroundColor: light > 0.55 ? NSColor.black : NSColor.white,
+            ]
+            let string = NSAttributedString(string: block.text, attributes: style)
+            let needed = string.boundingRect(with: CGSize(width: plate.width, height: .greatestFiniteMagnitude), options: options)
+            if needed.height <= plate.height || fontSize < 9 {
+                string.draw(with: CGRect(x: block.box.minX, y: plate.midY - needed.height / 2, width: plate.width, height: needed.height), options: options)
+                return
+            }
+            fontSize *= 0.93
+        }
+    }
+}

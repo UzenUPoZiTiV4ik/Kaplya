@@ -1,0 +1,87 @@
+/// Turns recognized lines of text into readable text.
+namespace kaplya
+
+/// Where a line sits in the picture (y grows downwards) and which bytes of the text it owns.
+@repr(C) @derive(Copy)
+pub struct TextLine {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub start: u32
+    pub length: u32
+}
+
+priv fn ends_sentence(byte: u8) -> bool {
+    byte == '.' || byte == '!' || byte == '?' || byte == ':' || byte == ';'
+}
+
+/// Whether `next` looks like the same sentence, wrapped by the edge of its column.
+priv fn continues_sentence(previous: TextLine, next: TextLine, last_byte: u8) -> bool {
+    if ends_sentence(last_byte) { return false }
+    let same_left_edge = std.f32.abs(previous.x - next.x) < previous.height
+    let taller = std.f32.max(previous.height, next.height)
+    let shorter = std.f32.min(previous.height, next.height)
+    same_left_edge && taller < shorter * 1.4 && previous.width >= next.width * 0.85
+}
+
+/// Joins lines in the order they came. With `flow`, wrapped lines become whole sentences,
+/// which translates far better than cut ones.
+pub fn join_lines(lines: [TextLine], text: [u8], flow: bool) -> Vec<u8> {
+    let joined: Vec<u8> = []
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let start = line.start.to_u64()
+        let end = start + line.length.to_u64()
+        if i > 0 && joined.len() > 0 {
+            let previous = lines[i - 1]
+            let previous_bottom = previous.y + previous.height
+            let shared = std.f32.min(previous_bottom, line.y + line.height) - std.f32.max(previous.y, line.y)
+            let same_row = shared > std.f32.min(previous.height, line.height) * 0.5 && line.x > previous.x
+            let new_block = line.y < previous.y || line.y - previous_bottom > previous.height * 0.9
+            let last_byte = joined[joined.len() - 1]
+            if same_row {
+                joined.push(' ')
+            } else if new_block {
+                joined.push_bytes(b"\n\n")
+            } else if flow && continues_sentence(previous, line, last_byte) {
+                if last_byte == '-' {
+                    joined.truncate(joined.len() - 1)
+                } else {
+                    joined.push(' ')
+                }
+            } else {
+                joined.push('\n')
+            }
+        }
+        joined.push_bytes(text[start..end])
+    }
+    joined
+}
+
+/// Gives every line the number of its block. Lines of one wrapped sentence share a block.
+@export("kaplya_group_lines")
+pub fn export_group_lines(lines: [TextLine], text: [u8], mut out: [u32]) -> u32 {
+    if lines.len() == 0 || out.len() < lines.len() { return 0 }
+    let block: u32 = 0
+    out[0] = 0
+    for i in 1..lines.len() {
+        let previous = lines[i - 1]
+        let next = lines[i]
+        let gap = next.y - previous.y - previous.height
+        let stacked = next.y > previous.y && gap < previous.height * 0.9 && gap > -previous.height * 0.5
+        let last_byte: u8 = ' '
+        if previous.length > 0 { last_byte = text[(previous.start + previous.length - 1).to_u64()] }
+        if !stacked || !continues_sentence(previous, next, last_byte) { block += 1 }
+        out[i] = block
+    }
+    block + 1
+}
+
+/// Fills `out` as far as it goes and returns the whole length.
+@export("kaplya_join_lines")
+pub fn export_join_lines(lines: [TextLine], text: [u8], flow: u32, mut out: [u8]) -> u64 {
+    let joined = join_lines(lines, text, flow == 1)
+    let _ = std.slice.copy_bytes(mut out, joined)
+    joined.len()
+}

@@ -1,0 +1,81 @@
+namespace kaplya
+
+priv fn white_picture(width: u64, height: u64) -> Vec<u8> { Vec.filled(width * height * 4, 255) }
+
+priv fn shape(kind: u32, color: u32, width: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> Shape {
+    Shape { kind, color, width, x0, y0, x1, y1, first_point: 0, point_count: 0 }
+}
+
+priv fn whole(side: i64) -> Area { Area { left: 0, top: 0, right: side, bottom: side } }
+
+test "a line covers its middle and leaves the rest alone" {
+    let base = white_picture(20, 20)
+    let out = white_picture(20, 20)
+    let line = shape(KIND_LINE, 0xFF0000FF, 4.0, 2.0, 10.0, 18.0, 10.0)
+    assert paint(base, 20, 20, 80, [line], [], whole(20), mut out) == 1
+    let middle: u64 = (10 * 20 + 10) * 4
+    assert out[middle] == 0 && out[middle + 1] == 0 && out[middle + 2] == 255
+    assert out[0] == 255 && out[1] == 255
+}
+
+test "a part of the picture looks the same as in the whole picture" {
+    let base = white_picture(40, 40)
+    for i in 0..base.len() { base[i] = (i * 7 % 251).to_u8() }
+    let points: Vec<f32> = [3.0, 3.0, 20.0, 30.0, 36.0, 8.0]
+    let shapes: Vec<Shape> = [
+        Shape { kind: KIND_MARKER, color: 0x00FF0080, width: 9.0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, first_point: 0, point_count: 3 },
+        shape(KIND_ARROW, 0x112233FF, 3.0, 35.0, 35.0, 4.0, 12.0),
+        shape(KIND_ELLIPSE, 0xFFFFFFFF, 2.0, 8.0, 8.0, 30.0, 25.0),
+        shape(KIND_MOSAIC, 0, 7.0, 10.0, 10.0, 33.0, 33.0),
+    ]
+    let full = white_picture(40, 40)
+    assert paint(base, 40, 40, 160, shapes, points, whole(40), mut full) == 1
+    let part = white_picture(15, 12)
+    assert paint(base, 40, 40, 160, shapes, points, Area { left: 11, top: 9, right: 26, bottom: 21 }, mut part) == 1
+    for y in 0..12u64 {
+        for x in 0..60u64 { assert part[y * 60 + x] == full[(y + 9) * 160 + 44 + x] }
+    }
+}
+
+test "mosaic hides detail and off-screen shapes are harmless" {
+    let base = white_picture(16, 16)
+    for i in 0..base.len() { if i / 4 % 2 == 0 { base[i] = 0 } }
+    let out = white_picture(16, 16)
+    let shapes: Vec<Shape> = [shape(KIND_MOSAIC, 0, 8.0, -20.0, -20.0, 40.0, 40.0), shape(KIND_PEN, 0xFF, 4.0, 0.0, 0.0, 0.0, 0.0)]
+    assert paint(base, 16, 16, 64, shapes, [], whole(16), mut out) == 1
+    assert out[0] == 127 && out[4] == 127
+}
+
+test "wrong sizes are refused" {
+    let base = white_picture(4, 4)
+    let out = white_picture(4, 4)
+    assert paint(base, 4, 4, 16, [], [], whole(5), mut out) == 0
+    assert paint(base, 9, 9, 36, [], [], whole(4), mut out) == 0
+}
+
+test "the frame is grabbed by corners, sides and the middle" {
+    let f = Frame { x: 100.0, y: 100.0, width: 200.0, height: 100.0 }
+    assert grab_at(f, 101.0, 99.0, 8.0) == GRAB_TOP_LEFT
+    assert grab_at(f, 200.0, 203.0, 8.0) == GRAB_BOTTOM
+    assert grab_at(f, 200.0, 150.0, 8.0) == GRAB_INSIDE
+    assert grab_at(f, 20.0, 150.0, 8.0) == GRAB_NOTHING
+}
+
+test "the frame stays on the screen and never turns inside out" {
+    let f = Frame { x: 100.0, y: 100.0, width: 200.0, height: 100.0 }
+    let moved = drag_frame(f, GRAB_INSIDE, 900.0, -900.0, 500.0, 400.0)
+    assert moved.x == 300.0 && moved.y == 0.0 && moved.width == 200.0
+    let squeezed = drag_frame(f, GRAB_LEFT, 900.0, 0.0, 500.0, 400.0)
+    assert squeezed.width == 8.0 && squeezed.x == 292.0
+}
+
+priv fn line(y: f32, width: f32, start: u32, length: u32) -> TextLine {
+    TextLine { x: 0.0, y, width, height: 10.0, start, length }
+}
+
+test "wrapped lines flow together, paragraphs stay apart" {
+    let text = "hello bigworldDone.Next"
+    let lines: Vec<TextLine> = [line(0.0, 100.0, 0, 9), line(12.0, 90.0, 9, 5), line(50.0, 50.0, 14, 5), line(62.0, 50.0, 19, 4)]
+    assert std.bytes.to_str(join_lines(lines, text, true))? == "hello big world\n\nDone.\nNext"
+    assert std.bytes.to_str(join_lines(lines, text, false))? == "hello big\nworld\n\nDone.\nNext"
+}

@@ -1,0 +1,365 @@
+/// Paints annotations straight into BGRA pixels. No GPU and no Apple drawing code is involved.
+namespace kaplya
+
+pub const KIND_PEN: u32 = 1
+pub const KIND_MARKER: u32 = 2
+pub const KIND_LINE: u32 = 3
+pub const KIND_ARROW: u32 = 4
+pub const KIND_RECTANGLE: u32 = 5
+pub const KIND_ELLIPSE: u32 = 6
+pub const KIND_MOSAIC: u32 = 7
+
+/// One annotation in image pixels. The layout is shared with Swift (see `app/kaplya_core.h`).
+/// Pen and marker use `points`, everything else uses the two corners.
+@repr(C) @derive(Copy)
+pub struct Shape {
+    pub kind: u32
+    pub color: u32 // 0xRRGGBBAA
+    pub width: f32 // stroke width, or the block size of a mosaic
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub first_point: u32
+    pub point_count: u32
+}
+
+/// A rectangle of whole pixels: `right` and `bottom` are exclusive.
+@derive(Copy)
+pub struct Area {
+    pub left: i64
+    pub top: i64
+    pub right: i64
+    pub bottom: i64
+}
+
+pub fn Area.is_empty(a: Area) -> bool { a.right <= a.left || a.bottom <= a.top }
+
+pub fn Area.overlap(a: Area, b: Area) -> Area {
+    Area {
+        left: std.num.max(a.left, b.left)
+        top: std.num.max(a.top, b.top)
+        right: std.num.min(a.right, b.right)
+        bottom: std.num.min(a.bottom, b.bottom)
+    }
+}
+
+/// How much of each pixel a stroke covers. The whole stroke is collected first and blended once,
+/// so a see-through marker doesn't get darker where it crosses itself.
+priv struct Mask {
+    area: Area
+    coverage: Vec<u8>
+}
+
+priv fn arrow_head_length(s: Shape) -> f32 {
+    let length = std.f32.hypot(s.x1 - s.x0, s.y1 - s.y0)
+    std.f32.min(s.width * 4.0 + 6.0, length * 0.6)
+}
+
+/// The pixels a shape can touch, clipped to nothing.
+pub fn shape_area(s: Shape, points: [f32]) -> Area {
+    let left = std.f32.min(s.x0, s.x1)
+    let right = std.f32.max(s.x0, s.x1)
+    let top = std.f32.min(s.y0, s.y1)
+    let bottom = std.f32.max(s.y0, s.y1)
+    if s.kind == KIND_PEN || s.kind == KIND_MARKER {
+        let start = s.first_point.to_u64()
+        for i in start..start + s.point_count.to_u64() {
+            let x = points[i * 2]
+            let y = points[i * 2 + 1]
+            if i == start {
+                left = x
+                right = x
+                top = y
+                bottom = y
+            }
+            left = std.f32.min(left, x)
+            right = std.f32.max(right, x)
+            top = std.f32.min(top, y)
+            bottom = std.f32.max(bottom, y)
+        }
+    }
+    let margin: f32 = 0.0
+    if s.kind != KIND_MOSAIC { margin = s.width / 2.0 + 2.0 }
+    if s.kind == KIND_ARROW { margin += arrow_head_length(s) }
+    Area {
+        left: std.f32.floor(left - margin).to_i64()
+        top: std.f32.floor(top - margin).to_i64()
+        right: std.f32.ceil(right + margin).to_i64()
+        bottom: std.f32.ceil(bottom + margin).to_i64()
+    }
+}
+
+/// Adds a line with round ends to the mask. Every stroke is built from these.
+priv fn stamp_segment(mut mask: Mask, ax: f32, ay: f32, bx: f32, by: f32, radius: f32) {
+    let area = mask.area
+    let reach = radius + 1.0
+    let dx = bx - ax
+    let dy = by - ay
+    let length_squared = dx * dx + dy * dy
+    let steepness = std.f32.abs(dy)
+    let first_row = std.num.max(area.top, std.f32.floor(std.f32.min(ay, by) - reach).to_i64())
+    let end_row = std.num.min(area.bottom, std.f32.ceil(std.f32.max(ay, by) + reach).to_i64())
+    let row = first_row
+    while row < end_row {
+        let py = row.to_f32() + 0.5
+        let low = std.f32.min(ax, bx) - reach
+        let high = std.f32.max(ax, bx) + reach
+        // Long diagonal lines have a huge bounding box, so only visit pixels near the line.
+        if steepness > 0.01 {
+            let center = ax + (py - ay) * dx / dy
+            let half = reach * std.f32.sqrt(length_squared) / steepness
+            low = std.f32.max(low, center - half)
+            high = std.f32.min(high, center + half)
+        }
+        let column = std.num.max(area.left, std.f32.floor(low).to_i64())
+        let end_column = std.num.min(area.right, std.f32.ceil(high).to_i64())
+        let row_start = (row - area.top) * (area.right - area.left)
+        while column < end_column {
+            let px = column.to_f32() + 0.5
+            let along: f32 = 0.0
+            if length_squared > 0.0001 {
+                along = std.f32.clamp(((px - ax) * dx + (py - ay) * dy) / length_squared, 0.0, 1.0)
+            }
+            let ox = px - ax - dx * along
+            let oy = py - ay - dy * along
+            let covered = std.f32.clamp(radius - std.f32.sqrt(ox * ox + oy * oy) + 0.5, 0.0, 1.0)
+            let value = (covered * 255.0).to_u8()
+            let index = (row_start + column - area.left).to_u64()
+            if value > mask.coverage[index] { mask.coverage[index] = value }
+            column += 1
+        }
+        row += 1
+    }
+}
+
+/// A freehand stroke, rounded by curves that run through the middle of each pair of points.
+priv fn stamp_freehand(mut mask: Mask, s: Shape, points: [f32], radius: f32) {
+    let count = s.point_count.to_u64()
+    if count == 0 { return }
+    let base = s.first_point.to_u64() * 2
+    let from_x = points[base]
+    let from_y = points[base + 1]
+    for i in 1..count {
+        let control_x = points[base + i * 2 - 2]
+        let control_y = points[base + i * 2 - 1]
+        let to_x = (control_x + points[base + i * 2]) / 2.0
+        let to_y = (control_y + points[base + i * 2 + 1]) / 2.0
+        let start_x = from_x
+        let start_y = from_y
+        let distance = std.f32.hypot(to_x - start_x, to_y - start_y)
+        let steps = std.f32.clamp(std.f32.ceil(distance / 4.0), 1.0, 24.0).to_u64()
+        for step in 1..steps + 1 {
+            let t = step.to_f32() / steps.to_f32()
+            let u = 1.0 - t
+            let x = u * u * start_x + 2.0 * u * t * control_x + t * t * to_x
+            let y = u * u * start_y + 2.0 * u * t * control_y + t * t * to_y
+            stamp_segment(mut mask, from_x, from_y, x, y, radius)
+            from_x = x
+            from_y = y
+        }
+    }
+    let last = base + count * 2 - 2
+    stamp_segment(mut mask, from_x, from_y, points[last], points[last + 1], radius)
+}
+
+priv fn stamp_arrow(mut mask: Mask, s: Shape, radius: f32) {
+    let dx = s.x1 - s.x0
+    let dy = s.y1 - s.y0
+    let length = std.f32.hypot(dx, dy)
+    stamp_segment(mut mask, s.x0, s.y0, s.x1, s.y1, radius)
+    if length < 1.0 { return }
+    let head = arrow_head_length(s)
+    let back_x = -dx / length * head
+    let back_y = -dy / length * head
+    // Each wing is the way back, turned by about 32 degrees.
+    let cos: f32 = 0.848
+    let sin: f32 = 0.53
+    stamp_segment(mut mask, s.x1, s.y1, s.x1 + back_x * cos - back_y * sin, s.y1 + back_x * sin + back_y * cos, radius)
+    stamp_segment(mut mask, s.x1, s.y1, s.x1 + back_x * cos + back_y * sin, s.y1 - back_x * sin + back_y * cos, radius)
+}
+
+priv fn stamp_ellipse(mut mask: Mask, s: Shape, radius: f32) {
+    let center_x = (s.x0 + s.x1) / 2.0
+    let center_y = (s.y0 + s.y1) / 2.0
+    let radius_x = std.f32.abs(s.x1 - s.x0) / 2.0
+    let radius_y = std.f32.abs(s.y1 - s.y0) / 2.0
+    let steps: u64 = 96
+    let from_x = center_x + radius_x
+    let from_y = center_y
+    for step in 1..steps + 1 {
+        let angle = step.to_f32() / steps.to_f32() * 6.2831855
+        let x = center_x + std.f32.cos(angle) * radius_x
+        let y = center_y + std.f32.sin(angle) * radius_y
+        stamp_segment(mut mask, from_x, from_y, x, y, radius)
+        from_x = x
+        from_y = y
+    }
+}
+
+priv fn stamp_shape(mut mask: Mask, s: Shape, points: [f32]) {
+    let radius = s.width / 2.0
+    if s.kind == KIND_PEN || s.kind == KIND_MARKER {
+        stamp_freehand(mut mask, s, points, radius)
+    } else if s.kind == KIND_LINE {
+        stamp_segment(mut mask, s.x0, s.y0, s.x1, s.y1, radius)
+    } else if s.kind == KIND_ARROW {
+        stamp_arrow(mut mask, s, radius)
+    } else if s.kind == KIND_RECTANGLE {
+        stamp_segment(mut mask, s.x0, s.y0, s.x1, s.y0, radius)
+        stamp_segment(mut mask, s.x1, s.y0, s.x1, s.y1, radius)
+        stamp_segment(mut mask, s.x1, s.y1, s.x0, s.y1, radius)
+        stamp_segment(mut mask, s.x0, s.y1, s.x0, s.y0, radius)
+    } else if s.kind == KIND_ELLIPSE {
+        stamp_ellipse(mut mask, s, radius)
+    }
+}
+
+priv fn mix(under: u8, over: u32, alpha: u32) -> u8 {
+    ((under.to_u32() * (255 - alpha) + over * alpha + 127) / 255).to_u8()
+}
+
+/// Lays the mask over `out`, which holds the pixels of `view`.
+priv fn blend_mask(mask: Mask, color: u32, view: Area, mut out: [u8]) {
+    let red = color >> 24 & 255
+    let green = color >> 16 & 255
+    let blue = color >> 8 & 255
+    let opacity = color & 255
+    let area = mask.area
+    let index: u64 = 0
+    let row = area.top
+    while row < area.bottom {
+        let at = (((row - view.top) * (view.right - view.left) + area.left - view.left) * 4).to_u64()
+        let column = area.left
+        while column < area.right {
+            let alpha = mask.coverage[index].to_u32() * opacity / 255
+            if alpha > 0 {
+                out[at] = mix(out[at], blue, alpha)
+                out[at + 1] = mix(out[at + 1], green, alpha)
+                out[at + 2] = mix(out[at + 2], red, alpha)
+            }
+            index += 1
+            at += 4
+            column += 1
+        }
+        row += 1
+    }
+}
+
+/// Replaces each block with its average colour. It always reads the original picture, so a block
+/// looks the same whichever part of the picture is being repainted.
+priv fn paint_mosaic(base: [u8], stride: i64, picture: Area, s: Shape, view: Area, mut out: [u8]) {
+    let area = shape_area(s, []).overlap(picture)
+    let block = std.num.max(std.f32.round(s.width).to_i64(), 2)
+    let block_top = area.top
+    while block_top < area.bottom {
+        let block_left = area.left
+        while block_left < area.right {
+            let cell = Area { left: block_left, top: block_top, right: block_left + block, bottom: block_top + block }.overlap(area)
+            let visible = cell.overlap(view)
+            if !visible.is_empty() {
+                let blue: u64 = 0
+                let green: u64 = 0
+                let red: u64 = 0
+                let y = cell.top
+                while y < cell.bottom {
+                    let at = (y * stride + cell.left * 4).to_u64()
+                    let end = at + ((cell.right - cell.left) * 4).to_u64()
+                    while at < end {
+                        blue += base[at].to_u64()
+                        green += base[at + 1].to_u64()
+                        red += base[at + 2].to_u64()
+                        at += 4
+                    }
+                    y += 1
+                }
+                let pixels = ((cell.right - cell.left) * (cell.bottom - cell.top)).to_u64()
+                let average_blue = (blue / pixels).to_u8()
+                let average_green = (green / pixels).to_u8()
+                let average_red = (red / pixels).to_u8()
+                let row = visible.top
+                while row < visible.bottom {
+                    let to = (((row - view.top) * (view.right - view.left) + visible.left - view.left) * 4).to_u64()
+                    let to_end = to + ((visible.right - visible.left) * 4).to_u64()
+                    while to < to_end {
+                        out[to] = average_blue
+                        out[to + 1] = average_green
+                        out[to + 2] = average_red
+                        to += 4
+                    }
+                    row += 1
+                }
+            }
+            block_left += block
+        }
+        block_top += block
+    }
+}
+
+/// Paints the part `view` of the picture with all its shapes into `out` (tightly packed BGRA).
+/// Returns 1 when it painted, 0 when the sizes don't fit together.
+pub fn paint(base: [u8], width: i64, height: i64, stride: i64, shapes: [Shape], points: [f32], view: Area, mut out: [u8]) -> u32 {
+    let picture = Area { left: 0, top: 0, right: width, bottom: height }
+    if view.is_empty() || view.left < 0 || view.top < 0 || view.right > width || view.bottom > height { return 0 }
+    let row_bytes = (view.right - view.left) * 4
+    if out.len() < (row_bytes * (view.bottom - view.top)).to_u64() { return 0 }
+    if stride < width * 4 || base.len() < (stride * height).to_u64() { return 0 }
+
+    let row = view.top
+    while row < view.bottom {
+        let from = (row * stride + view.left * 4).to_u64()
+        let to = ((row - view.top) * row_bytes).to_u64()
+        let _ = std.slice.copy_bytes(mut out[to..to + row_bytes.to_u64()], base[from..from + row_bytes.to_u64()])
+        row += 1
+    }
+
+    for s in shapes {
+        if s.kind == KIND_MOSAIC {
+            paint_mosaic(base, stride, picture, s, view, mut out)
+        } else if s.kind >= KIND_PEN && s.kind <= KIND_ELLIPSE {
+            let area = shape_area(s, points).overlap(view)
+            if !area.is_empty() {
+                let size = ((area.right - area.left) * (area.bottom - area.top)).to_u64()
+                let mask = Mask { area, coverage: Vec.filled(size, 0) }
+                stamp_shape(mut mask, s, points)
+                blend_mask(mask, s.color, view, mut out)
+            }
+        }
+    }
+    1
+}
+
+@export("kaplya_paint")
+pub fn export_paint(
+    base: [u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    shapes: [Shape],
+    points: [f32],
+    left: u32,
+    top: u32,
+    view_width: u32,
+    view_height: u32,
+    mut out: [u8],
+) -> u32 {
+    let view = Area {
+        left: left.to_i64()
+        top: top.to_i64()
+        right: left.to_i64() + view_width.to_i64()
+        bottom: top.to_i64() + view_height.to_i64()
+    }
+    paint(base, width.to_i64(), height.to_i64(), stride.to_i64(), shapes, points, view, mut out)
+}
+
+/// Writes left, top, right and bottom of one shape to `out`.
+@export("kaplya_shape_area")
+pub fn export_shape_area(shapes: [Shape], index: u32, points: [f32], mut out: [f32]) -> u32 {
+    if index.to_u64() >= shapes.len() || out.len() < 4 { return 0 }
+    let area = shape_area(shapes[index.to_u64()], points)
+    out[0] = area.left.to_f32()
+    out[1] = area.top.to_f32()
+    out[2] = area.right.to_f32()
+    out[3] = area.bottom.to_f32()
+    1
+}
