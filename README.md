@@ -17,11 +17,15 @@
 
 <p align="center">
   <img src="docs/size.png" width="32%" alt="Under 2 MB installed">
-  <a href="core/paint.blood"><img src="docs/blood.png" width="32%" alt="Core written in Blood"></a>
+  <a href="core/image_text.blood"><img src="docs/blood.png" width="32%" alt="Core written in Blood"></a>
   <a href="PROJECT.md"><img src="docs/speed.png" width="32%" alt="14-20 ms per screen capture on an Apple M5 after the first capture"></a>
 </p>
 
-Kaplya 1.0 takes up **1.75 MB** on your Mac (2.42 MB download). Its [Blood core](core/) draws annotations directly into the image pixels. Swift handles the macOS interface, screen capture, and Apple’s language tools.
+**New in 1.1:** Select text right on a screenshot. Drag across the words and press **⌘C**. Opening the text panel or translating no longer changes your clipboard.
+
+![Two lines selected directly on the original screenshot without opening a text panel.](docs/selection.png)
+
+Kaplya takes up **1.79 MB** on your Mac (2.43 MB download). The [Blood core](core/) handles [text selection](core/image_text.blood), frame geometry, and pixel-level drawing. Swift connects it to the macOS interface, screen capture, Apple Vision, Core Text, and Translation.
 
 <details>
 <summary>How fast is it?</summary>
@@ -29,8 +33,6 @@ Kaplya 1.0 takes up **1.75 MB** on your Mac (2.42 MB download). Its [Blood core]
 On an Apple M5, capturing a 3420 × 2214 display took **14-20 ms** after the first capture (about 56 ms). Drawing seven shapes on a 2400 × 1500 image took **3-11 ms**. Recognizing text is a separate step: **0.25-0.4 seconds** for a 2000 × 1500 selection with the models ready. Timings vary by Mac and image.
 
 </details>
-
-![Kaplya highlights a sentence with an arrow and a marker, and shows the recognized text in a separate panel.](docs/preview.png)
 
 Kaplya is a Mac menu bar app. It uses Apple Vision to recognize text and Apple Translation to translate it on your Mac. **Screenshots stay on your device.** Once you download the languages you need, translation works offline.
 
@@ -52,7 +54,11 @@ Kaplya is a Mac menu bar app. It uses Apple Vision to recognize text and Apple T
 Press **⌘E** and drag a rectangle around what you want to capture. On a multi-display setup, Kaplya captures the screen under your pointer. You can move or resize the selection before copying it.
 
 - **Mark up the image.** Draw with the pen or highlighter, add arrows, rectangles, ellipses, or text, and adjust the color and stroke width.
-- **Copy text from an image.** Click the text recognition icon in the toolbar. Kaplya copies the text to your clipboard and opens a panel. For just one sentence, select it in the panel and press **⌘C**.
+
+![An arrow and a marker highlight a sentence next to the text panel.](docs/preview.png)
+
+- **Copy text directly.** With no drawing tool active, drag across recognized text on the original screenshot and press **⌘C**. Double-click a word, triple-click a line, or press **⌘A** to select all recognized text. Hold **⌥ Option** to move the frame from anywhere inside it.
+- **View all text.** Click the text recognition icon to open the panel. Viewing or translating text leaves your clipboard untouched until you press **⌘C** or click **Копировать** (Copy) in the panel.
 - **Translate in place.** Click **Перевести** (Translate). Kaplya places the translation over the original text. Click **Оригинал** (Original) to switch back.
 - **Share the result.** Press **Return** to copy the image with your edits, or **⌘S** to save a PNG.
 
@@ -76,8 +82,8 @@ Click the **drop icon → Сочетание клавиш…** (Keyboard Shortcu
 
 | Shortcut | Action |
 |:---|:---|
-| <kbd>⌘C</kbd> | Copy the image, or copy text while the text panel is open |
-| <kbd>Return</kbd> or double-click the selection | Copy the image |
+| <kbd>⌘C</kbd> | Copy selected text, text from the open panel, or the image if neither applies |
+| <kbd>Return</kbd> or double-click a blank spot inside the frame | Copy the image |
 | <kbd>⌘S</kbd> | Save as PNG |
 | <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / redo an edit |
 | Hold <kbd>Shift</kbd> while drawing | Constrain an arrow or draw a square or circle |
