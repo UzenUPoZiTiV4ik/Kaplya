@@ -15,6 +15,21 @@
   <sub>macOS 26+ · Apple silicon (M1 or later) · <a href="https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest">Release notes &amp; SHA-256</a></sub>
 </p>
 
+<p align="center">
+  <img src="docs/size.png" width="32%" alt="Under 2 MB installed">
+  <a href="core/paint.blood"><img src="docs/blood.png" width="32%" alt="Core written in Blood"></a>
+  <a href="PROJECT.md"><img src="docs/speed.png" width="32%" alt="14-20 ms per screen capture on an Apple M5 after the first capture"></a>
+</p>
+
+Kaplya 1.0 takes up **1.75 MB** on your Mac (2.42 MB download). Its [Blood core](core/) draws annotations directly into the image pixels. Swift handles the macOS interface, screen capture, and Apple’s language tools.
+
+<details>
+<summary>How fast is it?</summary>
+
+On an Apple M5, capturing a 3420 × 2214 display took **14-20 ms** after the first capture (about 56 ms). Drawing seven shapes on a 2400 × 1500 image took **3-11 ms**. Recognizing text is a separate step: **0.25-0.4 seconds** for a 2000 × 1500 selection with the models ready. Timings vary by Mac and image.
+
+</details>
+
 ![Kaplya highlights a sentence with an arrow and a marker, and shows the recognized text in a separate panel.](docs/preview.png)
 
 Kaplya is a Mac menu bar app. It uses Apple Vision to recognize text and Apple Translation to translate it on your Mac. **Screenshots stay on your device.** Once you download the languages you need, translation works offline.
