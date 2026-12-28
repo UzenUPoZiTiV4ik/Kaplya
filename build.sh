@@ -31,6 +31,9 @@ if [ ! -f build/AppIcon.icns ] || [ tools/icon.swift -nt build/AppIcon.icns ]; t
 fi
 cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp app/Info.plist "$app/Contents/Info.plist"
+notices="$app/Contents/Resources/Blood"
+mkdir -p "$notices"
+cp "$(dirname "$BLOOD")"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/"
 xcrun --sdk macosx swiftc app/*.swift ${KAPLYA_EXTRA_SOURCES:-} build/libkaplya.a \
     -O -wmo -Xlinker -dead_strip -swift-version 5 -target arm64-apple-macos26.0 \
     -import-objc-header build/kaplya_core.h \
@@ -41,7 +44,7 @@ strip -x "$app/Contents/MacOS/Kaplya" 2>/dev/null
 # With the certificate from install.sh every build counts as the same app, so macOS keeps the
 # screen permission. Without it the signature is anonymous and changes with every build.
 signing="$HOME/Library/Application Support/Kaplya Signing"
-if [ -f "$signing/signing.keychain-db" ]; then
+if [ "${KAPLYA_ADHOC:-0}" != 1 ] && [ -f "$signing/signing.keychain-db" ]; then
     security unlock-keychain -p "$(cat "$signing/password")" "$signing/signing.keychain-db"
     codesign --force --keychain "$signing/signing.keychain-db" --sign "$(cat "$signing/fingerprint")" "$app"
 else
