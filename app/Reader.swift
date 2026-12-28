@@ -4,6 +4,21 @@ import Vision
 struct RecognizedLine: Codable, Sendable {
     var text: String
     var box: CGRect // picture pixels, y grows downwards
+    var wordBoxes: [CGRect] = []
+
+    var words: [Range<String.Index>] {
+        let indices = Array(text.indices) + [text.endIndex]
+        return Core.words(in: text).map { indices[Int($0.first)]..<indices[Int($0.limit)] }
+    }
+
+    static func isIdeographic(_ character: Character) -> Bool {
+        kaplya_ideographic(character.unicodeScalars.first!.value) == 1
+    }
+
+    func offsetBy(dx: CGFloat, dy: CGFloat) -> RecognizedLine {
+        RecognizedLine(text: text, box: box.offsetBy(dx: dx, dy: dy),
+                       wordBoxes: wordBoxes.map { $0.offsetBy(dx: dx, dy: dy) })
+    }
 }
 
 /// Reads text in a helper process: the same app started with `--reader`.
@@ -68,7 +83,7 @@ final class Reader: @unchecked Sendable {
             try helper.input.write(contentsOf: picture.pixels(in: area))
             guard let answer = try helper.output.readMessage() else { throw TextToolError.readingFailed }
             return try JSONDecoder().decode([RecognizedLine].self, from: answer).map {
-                RecognizedLine(text: $0.text, box: $0.box.offsetBy(dx: area.minX, dy: area.minY))
+                $0.offsetBy(dx: area.minX, dy: area.minY)
             }
         } catch {
             terminate() // half a message may be left in the pipes
@@ -158,10 +173,10 @@ enum ReaderHelper {
 
     static func recognize(_ image: CGImage, language: String?) async throws -> [RecognizedLine] {
         let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        if whole.width <= piece.width && whole.height <= piece.height { return try await observe(image, in: whole, language: language).map(\.line) }
+        if whole.width <= piece.width && whole.height <= piece.height { return try await observe(image, in: whole, language: language) }
 
         // Big words are taken from the whole picture, because a piece may cut them.
-        async let overview = observe(image, in: whole, language: language).map(\.line)
+        async let overview = observe(image, in: whole, language: language)
         var fragments: [Fragment] = []
         try await withThrowingTaskGroup(of: [Fragment].self) { group in
             var waiting = cores(of: whole).makeIterator()
@@ -169,7 +184,7 @@ enum ReaderHelper {
                 guard let core = waiting.next() else { return }
                 group.addTask {
                     let area = core.insetBy(dx: -overlap, dy: -overlap).intersection(whole).integral
-                    return try await observe(image, in: area, language: language).compactMap { $0.fragment(ownedBy: core) }
+                    return try await observe(image, in: area, language: language).compactMap { fragment($0, ownedBy: core) }
                 }
             }
             for _ in 0..<parallelReads { readNext() }
@@ -201,34 +216,19 @@ enum ReaderHelper {
         var continuesRight: Bool
     }
 
-    private struct Found {
-        let candidate: RecognizedText
-        let area: CGRect
-        let line: RecognizedLine
-
-        /// The part of the line whose words have their middle inside `core`.
-        func fragment(ownedBy core: CGRect) -> Fragment? {
-            guard line.box.midY >= core.minY, line.box.midY < core.maxY else { return nil }
-            if line.box.minX >= core.minX, line.box.maxX <= core.maxX { return Fragment(line: line, continuesLeft: false, continuesRight: false) }
-            let text = candidate.string
-            let words = ReaderHelper.words(of: text)
-            let boxes = words.map { word in candidate.boundingBox(for: word).map { place($0.boundingBox.cgRect, in: area) } ?? line.box }
-            let owned = boxes.indices.filter { boxes[$0].midX >= core.minX && boxes[$0].midX < core.maxX }
-            guard let first = owned.first, let last = owned.last else { return nil }
-            let box = boxes[first...last].reduce(boxes[first]) { $0.union($1) }
-            return Fragment(line: RecognizedLine(text: String(text[words[first].lowerBound..<words[last].upperBound]), box: box),
-                            continuesLeft: first > 0, continuesRight: last < words.count - 1)
-        }
-    }
-
-    private static func isIdeographic(_ character: Character) -> Bool {
-        character.unicodeScalars.contains { (0x2E80...0x9FFF).contains($0.value) || (0xAC00...0xD7AF).contains($0.value) }
-    }
-
-    private static func words(of text: String) -> [Range<String.Index>] {
-        // Chinese and Japanese have no spaces, so there every character counts as a word.
-        if text.contains(where: isIdeographic) { return text.indices.map { $0..<text.index(after: $0) } }
-        return text.split(separator: " ").map { $0.startIndex..<$0.endIndex }
+    /// The part of the line whose words have their middle inside `core`.
+    private static func fragment(_ line: RecognizedLine, ownedBy core: CGRect) -> Fragment? {
+        guard line.box.midY >= core.minY, line.box.midY < core.maxY else { return nil }
+        if line.box.minX >= core.minX, line.box.maxX <= core.maxX { return Fragment(line: line, continuesLeft: false, continuesRight: false) }
+        let words = line.words
+        let boxes = line.wordBoxes
+        guard words.count == boxes.count else { return nil }
+        let owned = boxes.indices.filter { boxes[$0].midX >= core.minX && boxes[$0].midX < core.maxX }
+        guard let first = owned.first, let last = owned.last else { return nil }
+        let box = boxes[first...last].reduce(boxes[first]) { $0.union($1) }
+        let slice = line.text[words[first].lowerBound..<words[last].upperBound]
+        let part = RecognizedLine(text: String(slice), box: box, wordBoxes: Array(boxes[first...last]))
+        return Fragment(line: part, continuesLeft: first > 0, continuesRight: last < words.count - 1)
     }
 
     /// Glues lines that were split between two neighbouring pieces.
@@ -244,15 +244,16 @@ enum ReaderHelper {
                 joined.append(next)
                 continue
             }
-            let isSpaced = !(joined[place].line.text.last.map(isIdeographic) ?? false)
+            let isSpaced = !(joined[place].line.text.last.map(RecognizedLine.isIdeographic) ?? false)
             joined[place].line.text += (isSpaced ? " " : "") + next.line.text
             joined[place].line.box = joined[place].line.box.union(next.line.box)
+            joined[place].line.wordBoxes += next.line.wordBoxes
             joined[place].continuesRight = next.continuesRight
         }
         return joined.map(\.line)
     }
 
-    private static func observe(_ image: CGImage, in area: CGRect, language: String?) async throws -> [Found] {
+    private static func observe(_ image: CGImage, in area: CGRect, language: String?) async throws -> [RecognizedLine] {
         guard var crop = image.cropping(to: area) else { return [] }
         // Twice the size makes 13 pixel letters readable.
         if area.width <= piece.width + overlap * 2, area.height <= piece.height + overlap * 2 { crop = doubled(crop) ?? crop }
@@ -263,7 +264,13 @@ enum ReaderHelper {
         request.recognitionLanguages = (language.map { [$0] } ?? ["ru-RU", "en-US"]).map { Locale.Language(identifier: $0) }
         return try await request.perform(on: crop).compactMap { observation in
             guard let best = observation.topCandidates(1).first else { return nil }
-            return Found(candidate: best, area: area, line: RecognizedLine(text: best.string, box: place(observation.boundingBox.cgRect, in: area)))
+            var line = RecognizedLine(text: best.string, box: place(observation.boundingBox.cgRect, in: area))
+            // Keep the geometry before the Vision observations leave the helper process.
+            line.wordBoxes = line.words.map { word in
+                guard let bounds = best.boundingBox(for: word) else { return line.box }
+                return place(bounds.boundingBox.cgRect, in: area)
+            }
+            return line
         }
     }
 

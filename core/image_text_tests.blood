@@ -1,0 +1,101 @@
+namespace kaplya
+
+priv fn sample_row(y: f32, start: u32) -> TextLine {
+    TextLine { x: 10.0, y, width: 70.0, height: 10.0, start, length: 7 }
+}
+
+priv fn sample_carets() -> Vec<TextCaret> {
+    let positions: Vec<TextCaret> = []
+    for i in 0..8u64 {
+        positions.push(TextCaret { offset: i.to_u32(), advance: i.to_f32(), x: 0.0 })
+    }
+    positions
+}
+
+priv fn empty_hit() -> TextHit {
+    TextHit { row: 0, start: 0, end: 0, x0: 0.0, x1: 0.0, row_start: 0.0, row_end: 0.0 }
+}
+
+test "word ranges keep Latin words intact next to Chinese characters" {
+    let input: Vec<u32> = [32, 65, 66, 0x4E16, 0x754C, 32, 32, 67]
+    let words = Vec.filled(4, TextWord { first: 0, limit: 0, x: 0.0, width: 0.0 })
+    assert text_words(input, mut words) == 4
+    assert words[0].first == 1 && words[0].limit == 3
+    assert words[1].first == 3 && words[1].limit == 4
+    assert words[2].first == 4 && words[2].limit == 5
+    assert words[3].first == 7 && words[3].limit == 8
+    assert text_words([], mut words) == 0
+}
+
+test "a drag can cross empty space but must start on text" {
+    let rows = [sample_row(5.0, 0), sample_row(19.0, 7)]
+    assert text_row(rows, 20.0, 10.0, 0) == 1
+    assert text_row(rows, 20.0, 25.0, 0) == 2
+    assert text_row(rows, 150.0, 21.0, 0) == 0
+    assert text_row(rows, 150.0, 21.0, 1) == 2
+    assert text_row([], 10.0, 10.0, 1) == 0
+}
+
+test "word boxes override font widths and clicks select the correct unit" {
+    let carets = sample_carets()
+    let words = [
+        TextWord { first: 0, limit: 3, x: 10.0, width: 45.0 },
+        TextWord { first: 4, limit: 7, x: 65.0, width: 15.0 },
+    ]
+    assert text_layout(sample_row(0.0, 0), words, mut carets) == 1
+    let hit = empty_hit()
+    assert text_hit(0, 50.0, 2, words, carets, mut hit) == 1
+    assert hit.start == 0 && hit.end == 3 && hit.x0 == 10.0 && hit.x1 == 55.0
+    assert text_hit(0, 69.9, 1, words, carets, mut hit) == 1
+    assert hit.start == 5 && hit.end == 5 && hit.x0 == 70.0
+    assert text_hit(0, 70.0, 3, words, carets, mut hit) == 1
+    assert hit.start == 0 && hit.end == 7
+}
+
+test "reverse selection preserves the order of bytes and highlight boxes" {
+    let rows = [sample_row(0.0, 0), sample_row(13.0, 7), sample_row(26.0, 14)]
+    let carets = sample_carets()
+    assert text_layout(rows[0], [], mut carets) == 1
+    let a = empty_hit()
+    let b = empty_hit()
+    assert text_hit(0, 50.0, 1, [], carets, mut a) == 1
+    assert text_hit(2, 40.0, 1, [], carets, mut b) == 1
+    let parts = Vec.filled(3, rows[0])
+    assert text_selection(rows, b, a, mut parts) == 3
+    assert parts[0].x == 50.0 && parts[0].width == 30.0 && parts[0].start == 4
+    assert parts[1].length == 7 && parts[2].length == 3 && parts[2].width == 30.0
+    assert std.bytes.to_str(join_lines(parts, "one twothree  four 5!", false))? == "two\nthree  \nfou"
+    assert text_selection(rows, a, a, mut parts) == 0
+    assert text_selection(rows, a, b, mut parts) == 3
+}
+
+test "UTF-8 offsets and right-to-left advances are independent" {
+    let row = TextLine { length: 4, ..sample_row(0.0, 0) }
+    let carets = [
+        TextCaret { offset: 0, advance: 20.0, x: 0.0 },
+        TextCaret { offset: 2, advance: 10.0, x: 0.0 },
+        TextCaret { offset: 4, advance: 0.0, x: 0.0 },
+    ]
+    assert text_layout(row, [], mut carets) == 1
+    let a = empty_hit()
+    let b = empty_hit()
+    assert text_hit(0, 80.0, 1, [], carets, mut a) == 1
+    assert text_hit(0, 45.0, 1, [], carets, mut b) == 1
+    let parts = [row]
+    assert text_selection([row], b, a, mut parts) == 1
+    assert parts[0].x == 45.0 && parts[0].width == 35.0
+    assert std.bytes.to_str(join_lines(parts, "אב", false))? == "א"
+}
+
+test "invalid layout and missing output storage are refused" {
+    let row = sample_row(5.0, 0)
+    let carets = sample_carets()
+    let bad = TextWord { first: 3, limit: 20, x: 10.0, width: 25.0 }
+    assert text_layout(row, [bad], mut carets) == 0
+    let hit = empty_hit()
+    assert text_hit(0, 22.0, 1, [], [], mut hit) == 0
+    let none: Vec<TextLine> = []
+    assert text_hit(0, 22.0, 3, [], carets, mut hit) == 1
+    assert text_selection([row], hit, hit, mut none) == 0
+    assert text_selection([], hit, hit, mut none) == 0
+}

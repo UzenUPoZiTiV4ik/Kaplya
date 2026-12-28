@@ -196,9 +196,23 @@ enum Core {
     /// Joins recognized lines. `flowing` glues wrapped lines back into sentences.
     static func join(_ lines: [RecognizedLine], flowing: Bool) -> String {
         let (records, bytes) = pack(lines)
-        var output = [UInt8](repeating: 0, count: bytes.count + lines.count * 2 + 2)
-        let length = kaplya_join_lines(records, records.count, bytes, bytes.count, flowing ? 1 : 0, &output, output.count)
-        return String(decoding: output.prefix(Int(length)), as: UTF8.self)
+        return join(records, bytes: bytes, flowing: flowing)
+    }
+
+    static func join(_ records: [TextLine], bytes: [UInt8], flowing: Bool) -> String {
+        guard !records.isEmpty else { return "" }
+        let length = records.reduce(0) { $0 + Int($1.length) + 2 }
+        var output = [UInt8](repeating: 0, count: length)
+        let written = kaplya_join_lines(records, records.count, bytes, bytes.count, flowing ? 1 : 0, &output, output.count)
+        return String(decoding: output.prefix(Int(written)), as: UTF8.self)
+    }
+
+    /// Keep Swift's grapheme boundaries even for emoji and combining accents.
+    static func words(in text: String) -> [kaplya_TextWord] {
+        let scalars: [UInt32] = text.map { $0.isWhitespace ? 32 : $0.unicodeScalars.first!.value }
+        var words = [kaplya_TextWord](repeating: kaplya_TextWord(), count: scalars.count)
+        let written = kaplya_text_words(scalars, scalars.count, &words, words.count)
+        return Array(words.prefix(Int(written)))
     }
 
     static func group(_ lines: [RecognizedLine]) -> [[RecognizedLine]] {
@@ -212,12 +226,13 @@ enum Core {
         return groups
     }
 
-    private static func pack(_ lines: [RecognizedLine]) -> ([TextLine], [UInt8]) {
+    static func pack(_ lines: [RecognizedLine], scale: CGFloat = 1) -> ([TextLine], [UInt8]) {
         var bytes: [UInt8] = []
         let records = lines.map { line -> TextLine in
             let start = bytes.count
             bytes.append(contentsOf: line.text.utf8)
-            return TextLine(x: Float(line.box.minX), y: Float(line.box.minY), width: Float(line.box.width), height: Float(line.box.height),
+            return TextLine(x: Float(line.box.minX / scale), y: Float(line.box.minY / scale),
+                            width: Float(line.box.width / scale), height: Float(line.box.height / scale),
                             start: UInt32(start), length: UInt32(bytes.count - start))
         }
         return (records, bytes)

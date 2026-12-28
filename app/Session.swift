@@ -61,7 +61,9 @@ final class Session {
 
     var phase = Phase.aiming
     var frame = CGRect.zero // points, y grows downwards
-    var tool: Tool?
+    var tool: Tool? {
+        didSet { if tool != nil { clearImageSelection() } }
+    }
     var color = Session.palette[0]
     var thickness: CGFloat = 4
     var panel = TextPanel.hidden
@@ -79,7 +81,13 @@ final class Session {
     var selectedText = ""
     var justCopied = false
     /// What was read from the current selection, so translating doesn't read it again.
-    @ObservationIgnored var lines: [RecognizedLine]?
+    @ObservationIgnored var lines: [RecognizedLine]? {
+        didSet { imageText = lines.map { ImageText($0, scale: scale) } }
+    }
+    @ObservationIgnored private(set) var imageText: ImageText?
+    var imageSelection = "" {
+        didSet { if oldValue != imageSelection { justCopied = false } }
+    }
     @ObservationIgnored private var copyCount = 0
 
     /// The picture with translated words in place of the original ones. Drawings go on top of it,
@@ -89,6 +97,7 @@ final class Session {
     @ObservationIgnored var glassAreas: [String: CGRect] = [:]
 
     // Wired up by the canvas.
+    @ObservationIgnored var clearImageSelection: () -> Void = {}
     @ObservationIgnored var copyImage: () -> Void = {}
     @ObservationIgnored var save: () -> Void = {}
     @ObservationIgnored var close: () -> Void = {}
@@ -108,10 +117,20 @@ final class Session {
         rect.applying(CGAffineTransform(scaleX: scale, y: scale))
     }
 
-    /// Copies the selected words, or everything on the card.
+    func copySelectionOrImage() {
+        if imageSelection.isEmpty { copyImage() }
+        else { copyText() }
+    }
+
+    /// The selection on the screenshot and the text card are mutually exclusive.
     func copyText() {
-        guard case .shown(let text) = panel else { return }
-        Clipboard.write(selectedText.isEmpty ? text : selectedText)
+        if !imageSelection.isEmpty {
+            Clipboard.write(imageSelection)
+        } else if case .shown(let text) = panel {
+            Clipboard.write(selectedText.isEmpty ? text : selectedText)
+        } else {
+            return
+        }
         copyCount += 1
         let current = copyCount
         justCopied = true

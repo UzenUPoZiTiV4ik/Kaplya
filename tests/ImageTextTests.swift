@@ -1,0 +1,93 @@
+import AppKit
+
+// This test executable links Canvas without main.swift. Never touch the real clipboard.
+enum Clipboard {
+    static var text = ""
+    static func write(_ value: String) { text = value }
+}
+
+@main
+struct ImageTextTests {
+    @MainActor static func main() {
+        _ = NSApplication.shared
+        let mixed = RecognizedLine(text: "Swift世界 👋🏾 café", box: CGRect(x: 0, y: 0, width: 180, height: 20))
+        precondition(mixed.words.map { String(mixed.text[$0]) } == ["Swift", "世", "界", "👋🏾", "café"])
+        let map = ImageText([mixed], scale: 1)
+        let entireLine = map.hit(row: 0, x: 90, clicks: 3)!
+        precondition(map.select(from: entireLine, to: entireLine)?.text == mixed.text)
+
+        let area = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        let buffer = PixelBuffer(width: 1600, height: 1000, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
+        buffer.context.setFillColor(.white)
+        buffer.context.fill(area)
+        let picture = Picture(buffer.finish()!)!
+        let session = Session(picture: picture, size: CGSize(width: 800, height: 500))
+        var imageCopies = 0
+        let canvas = Canvas(session: session) { if case .copied = $0 { imageCopies += 1 } }
+        let window = NSWindow(contentRect: canvas.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = canvas
+        session.frame = CGRect(x: 50, y: 50, width: 600, height: 315)
+        session.phase = .ready
+        let first = RecognizedLine(text: "Привет мир", box: CGRect(x: 0, y: 0, width: 320, height: 40), wordBoxes: [
+            CGRect(x: 0, y: 0, width: 200, height: 40), CGRect(x: 240, y: 0, width: 80, height: 40)
+        ])
+        let second = RecognizedLine(text: "Капля", box: CGRect(x: 0, y: 60, width: 130, height: 40))
+        session.lines = [first, second].map { $0.offsetBy(dx: 200, dy: 200) }
+        let frame = session.frame
+
+        func gesture(_ from: CGPoint, to: CGPoint? = nil, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) {
+            func event(_ kind: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: kind, location: canvas.convert(point, to: nil), modifierFlags: flags,
+                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                   eventNumber: 0, clickCount: clicks, pressure: 1)!
+            }
+            canvas.mouseDown(with: event(.leftMouseDown, from))
+            if let to { canvas.mouseDragged(with: event(.leftMouseDragged, to)) }
+            canvas.mouseUp(with: event(.leftMouseUp, to ?? from))
+        }
+        func press(_ code: UInt16) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                         isARepeat: false, keyCode: code)!
+            canvas.keyDown(with: event)
+        }
+
+        Clipboard.text = "before"
+        session.readText()
+        precondition(Clipboard.text == "before" && !session.justCopied)
+        press(8)
+        precondition(Clipboard.text == "Привет мир\nКапля")
+        session.closeText()
+        session.readText()
+        precondition(!session.justCopied)
+        session.closeText()
+
+        let word = CGPoint(x: 242, y: 110)
+        gesture(word, clicks: 2)
+        press(8)
+        precondition(Clipboard.text == "мир" && imageCopies == 0 && session.panel == .hidden)
+        gesture(word, clicks: 3)
+        precondition(session.imageSelection == "Привет мир")
+        gesture(CGPoint(x: 220, y: 110), to: CGPoint(x: 175, y: 140))
+        precondition(session.imageSelection == "мир\nКапля")
+        gesture(CGPoint(x: 165, y: 140), to: CGPoint(x: 220, y: 110))
+        session.copySelectionOrImage()
+        precondition(Clipboard.text == "мир\nКапля" && session.frame == frame)
+        press(0)
+        press(8)
+        precondition(Clipboard.text == "Привет мир\nКапля")
+        session.tool = .arrow
+        precondition(session.imageSelection.isEmpty)
+        gesture(word, to: CGPoint(x: 310, y: 150))
+        precondition(session.annotations.count == 1)
+        session.tool = nil
+        gesture(word, clicks: 2)
+        gesture(CGPoint(x: 350, y: 210))
+        precondition(session.imageSelection.isEmpty)
+        press(8)
+        precondition(imageCopies == 1)
+        gesture(word, to: CGPoint(x: 252, y: 110), flags: .option)
+        precondition(session.frame.minX == frame.minX + 10 && session.imageText == nil)
+        print("OK: Retina, word, line, forward/backward drag, copy, select all, drawing, image copy, Option-drag")
+    }
+}

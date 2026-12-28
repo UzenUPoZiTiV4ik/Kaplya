@@ -129,7 +129,7 @@ private struct Toolbar: View {
 
     private var textTools: some View {
         HStack(spacing: 2) {
-            IconButton(icon: "text.viewfinder", hint: "Скопировать текст", action: session.readText)
+            IconButton(icon: "text.viewfinder", hint: "Показать текст. Можно выделять слова прямо на снимке.", action: session.readText)
             IconButton(icon: "translate", hint: "Перевести текст", isOn: session.showsTranslation, action: session.toggleTranslation)
         }
         .padding(.horizontal, 6)
@@ -139,15 +139,19 @@ private struct Toolbar: View {
 
     private var finish: some View {
         HStack(spacing: isPoured ? 10 : -30) {
-            Button(action: session.copyImage) {
-                Label("Копировать", systemImage: "square.on.square")
+            let hasText = !session.imageSelection.isEmpty
+            let copied = hasText && session.justCopied
+            let icon = hasText ? "text.quote" : "square.on.square"
+            Button(action: session.copySelectionOrImage) {
+                Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : icon)
+                    .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .padding(.horizontal, 16)
                     .frame(height: Toolbar.height)
                     .contentShape(.capsule)
             }
             .buttonStyle(.plain)
-            .help("Скопировать картинку ⌘C")
+            .help(hasText ? "Скопировать выделенный текст ⌘C. Картинка - Enter" : "Скопировать картинку (Enter)")
             .crystal(.capsule, tint: Color(red: 0.55, green: 0.45, blue: 0.95).opacity(0.85))
 
             HStack(spacing: 2) {

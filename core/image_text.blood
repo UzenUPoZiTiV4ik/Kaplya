@@ -1,0 +1,191 @@
+/// Select text on the original screenshot. Positions are in screen points.
+/// A word indexes graphemes, while a hit indexes UTF-8 bytes within its row.
+namespace kaplya
+
+@repr(C) @derive(Copy)
+pub struct TextWord {
+    pub first: u32
+    pub limit: u32
+    pub x: f32
+    pub width: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct TextCaret {
+    pub offset: u32
+    pub advance: f32
+    pub x: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct TextHit {
+    pub row: u32
+    pub start: u32
+    pub end: u32
+    pub x0: f32
+    pub x1: f32
+    pub row_start: f32
+    pub row_end: f32
+}
+
+/// The host supplies the first scalar of each grapheme and normalizes whitespace to space.
+/// A family emoji or a letter with combining marks can never be split by a selection.
+@export("kaplya_ideographic")
+pub fn ideographic(scalar: u32) -> u32 {
+    if (scalar >= 0x2E80 && scalar <= 0x9FFF) || (scalar >= 0xAC00 && scalar <= 0xD7AF) { return 1 }
+    0
+}
+
+@export("kaplya_text_words")
+pub fn text_words(scalars: [u32], mut words: [TextWord]) -> u64 {
+    let i: u64 = 0
+    let count: u64 = 0
+    while i < scalars.len() {
+        if scalars[i] == 32 {
+            i += 1
+            continue
+        }
+        if count == words.len() { return 0 }
+        let first = i
+        i += 1
+        if ideographic(scalars[first]) == 0 {
+            while i < scalars.len() && scalars[i] != 32 && ideographic(scalars[i]) == 0 { i += 1 }
+        }
+        words[count] = TextWord { first: first.to_u32(), limit: i.to_u32(), x: 0.0, width: 0.0 }
+        count += 1
+    }
+    count
+}
+
+/// Return a one-based row number; zero means the pointer should grab the picture.
+/// Once a drag starts, crossing gaps or leaving the image still selects text.
+@export("kaplya_text_row")
+pub fn text_row(rows: [TextLine], x: f32, y: f32, dragging: u32) -> u64 {
+    let closest: u64 = 0
+    let best: f32 = 0.0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.length == 0 || row.width <= 0.0 || row.height <= 0.0 { continue }
+        let dx = std.f32.max(0.0, std.f32.max(row.x - x, x - row.x - row.width))
+        let dy = std.f32.max(0.0, std.f32.max(row.y - y, y - row.y - row.height))
+        if dragging == 0 && (dx > 4.0 || dy > 2.0) { continue }
+        let score = dy * 4.0 + std.f32.min(dx, 40.0) + std.f32.abs(row.y + row.height * 0.5 - y) * 0.1
+        if closest == 0 || score < best {
+            closest = i + 1
+            best = score
+        }
+    }
+    closest
+}
+
+/// Map font advances to an actual OCR box. Keep the direction of RTL text.
+priv fn fit_carets(mut carets: [TextCaret], first: u64, limit: u64, x: f32, width: f32) {
+    let a = carets[first].advance
+    let b = carets[limit].advance
+    let distance = std.f32.abs(b - a)
+    for i in first..(limit + 1) {
+        let fraction = (i - first).to_f32() / (limit - first).to_f32()
+        if distance > 0.0 {
+            fraction = (carets[i].advance - std.f32.min(a, b)) / distance
+        }
+        carets[i].x = x + width * std.f32.clamp(fraction, 0.0, 1.0)
+    }
+}
+
+/// First fit the whole row as a fallback, then refine it with Vision's word boxes.
+@export("kaplya_text_layout")
+pub fn text_layout(row: TextLine, words: [TextWord], mut carets: [TextCaret]) -> u32 {
+    if carets.len() < 2 || row.width <= 0.0 { return 0 }
+    let last = carets.len() - 1
+    if carets[0].offset != 0 || carets[last].offset != row.length { return 0 }
+    fit_carets(mut carets, 0, last, row.x, row.width)
+    for word in words {
+        if word.first >= word.limit || word.limit.to_u64() > last { return 0 }
+        if word.width <= 0.0 || word.width >= row.width { continue }
+        let left = std.f32.max(row.x, word.x)
+        let right = std.f32.min(row.x + row.width, word.x + word.width)
+        if right > left { fit_carets(mut carets, word.first.to_u64(), word.limit.to_u64(), left, right - left) }
+    }
+    1
+}
+
+/// One click sets a caret, two pick the nearest word, three pick the row.
+@export("kaplya_text_hit")
+pub fn text_hit(row: u32, x: f32, clicks: u32, words: [TextWord], carets: [TextCaret], mut hit: TextHit) -> u32 {
+    if carets.len() < 2 { return 0 }
+    let first: u64 = 0
+    let last = carets.len() - 1
+    let limit = last
+    if clicks == 2 && words.len() > 0 {
+        let best: f32 = 0.0
+        for i in 0..words.len() {
+            let start = words[i].first.to_u64()
+            let end = words[i].limit.to_u64()
+            if start >= end || end > last { return 0 }
+            let a = carets[start].x
+            let b = carets[end].x
+            let distance = std.f32.max(0.0, std.f32.max(std.f32.min(a, b) - x, x - std.f32.max(a, b)))
+            if i == 0 || distance < best {
+                best = distance
+                first = start
+                limit = end
+            }
+        }
+    } else if clicks < 3 {
+        for i in 1..carets.len() {
+            if std.f32.abs(carets[i].x - x) < std.f32.abs(carets[first].x - x) { first = i }
+        }
+        limit = first
+    }
+    hit = TextHit {
+        row, start: carets[first].offset, end: carets[limit].offset,
+        x0: carets[first].x, x1: carets[limit].x,
+        row_start: carets[0].x, row_end: carets[last].x
+    }
+    1
+}
+
+/// Each returned box also carries the selected byte span in the original text.
+/// join_lines can therefore copy the selection without rounding character indices twice.
+@export("kaplya_text_selection")
+pub fn text_selection(rows: [TextLine], anchor: TextHit, focus: TextHit, mut out: [TextLine]) -> u64 {
+    let first = anchor
+    let last = focus
+    if anchor.row > focus.row || (anchor.row == focus.row && anchor.start > focus.start) {
+        first = focus
+        last = anchor
+    }
+    if last.row.to_u64() >= rows.len() { return 0 }
+    if first.row == last.row && first.end > last.end { last = first }
+    let count: u64 = 0
+    for i in first.row.to_u64()..(last.row.to_u64() + 1) {
+        let row = rows[i]
+        let start: u32 = 0
+        let end = row.length
+        let a = row.x
+        let b = row.x + row.width
+        if i == first.row.to_u64() {
+            start = first.start
+            a = first.x0
+            b = first.row_end
+        }
+        if i == last.row.to_u64() {
+            end = last.end
+            b = last.x1
+            if first.row != last.row { a = last.row_start }
+        }
+        if start > end || end > row.length { return 0 }
+        if start == end { continue }
+        if count == out.len() { return 0 }
+        if start == 0 && end == row.length {
+            out[count] = row
+        } else {
+            out[count] = TextLine {
+                x: std.f32.min(a, b), y: row.y, width: std.f32.abs(a - b), height: row.height,
+                start: row.start + start, length: end - start
+            }
+        }
+        count += 1
+    }
+    count
+}

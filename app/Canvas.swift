@@ -28,6 +28,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private let petalFrame = PetalFrame()
     private let committed = CALayer()
     private let live = CALayer()
+    private let highlight = CAShapeLayer()
+    private var textDrag: (anchor: ImageText.Hit, clicks: Int)?
 
     private var dragStart = CGPoint.zero
     private var frameAtStart = CGRect.zero
@@ -53,7 +55,10 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
         dim.fillRule = .evenOdd
         dim.fillColor = NSColor.black.withAlphaComponent(0.38).cgColor
-        for part in [committed, live, dim, bloom.layer, petalFrame.layer] {
+        highlight.fillColor = NSColor.selectedTextBackgroundColor.withAlphaComponent(0.52).cgColor
+        highlight.strokeColor = NSColor.controlAccentColor.withAlphaComponent(0.5).cgColor
+        highlight.lineWidth = 0.6
+        for part in [committed, live, highlight, dim, bloom.layer, petalFrame.layer] {
             part.frame = bounds
             part.actions = ["contents": NSNull(), "path": NSNull(), "position": NSNull(), "bounds": NSNull()]
             layer!.addSublayer(part)
@@ -65,6 +70,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         addSubview(glass)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self))
 
+        session.clearImageSelection = { [weak self] in self?.clearImageSelection() }
         session.copyImage = { [weak self] in self?.export { .copied($0) } }
         session.save = { [weak self] in self?.export { .save($0) } }
         session.close = { [weak self] in self?.leave(.cancelled) }
@@ -94,25 +100,29 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     // MARK: Mouse
 
-    override func cursorUpdate(with event: NSEvent) { (session.phase == .ready && session.tool == nil ? NSCursor.arrow : .crosshair).set() }
+    override func cursorUpdate(with event: NSEvent) {
+        updateCursor(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    private func updateCursor(at point: CGPoint, flags: NSEvent.ModifierFlags) {
+        if session.glassAreas.values.contains(where: { $0.contains(point) }) {
+            if NSCursor.current == .crosshair { NSCursor.arrow.set() }
+            return
+        }
+        guard session.phase == .ready, session.tool == nil else { return NSCursor.crosshair.set() }
+        if textRow(at: point, flags: flags) != nil { NSCursor.iBeam.set() }
+        else { NSCursor.arrow.set() }
+    }
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if session.phase == .ready {
-            let isOverGlass = session.glassAreas.values.contains { $0.contains(point) }
-            if isOverGlass {
-                // Text and buttons on the glass pick their own cursor.
-                if NSCursor.current == .crosshair { NSCursor.arrow.set() }
-            } else {
-                (session.tool == nil ? NSCursor.arrow : .crosshair).set()
-            }
-        } else {
-            bloom.trail(to: point)
-        }
+        if session.phase == .ready { updateCursor(at: point, flags: event.modifierFlags) }
+        else { bloom.trail(to: point) }
     }
 
     override func mouseDown(with event: NSEvent) {
         commitText()
+        clearImageSelection()
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         dragStart = point
@@ -121,6 +131,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if let tool = session.tool {
             guard session.frame.contains(point) else { return }
             if tool == .text { beginText(at: point) } else { beginDraft(tool, at: point) }
+            return
+        }
+        if let row = textRow(at: point, flags: event.modifierFlags), let text = session.imageText,
+           let anchor = text.hit(row: row, x: point.x, clicks: event.clickCount) {
+            if session.panel != .hidden { closeCard() }
+            textDrag = (anchor, event.clickCount)
+            if event.clickCount >= 2 { showSelection(text.select(from: anchor, to: anchor)) }
             return
         }
         grab = Core.grab(session.frame, at: point)
@@ -140,6 +157,12 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let textDrag {
+            guard let text = session.imageText, let row = text.row(at: point, dragging: true),
+                  let end = text.hit(row: row, x: point.x, clicks: textDrag.clicks) else { return }
+            showSelection(text.select(from: textDrag.anchor, to: end))
+            return
+        }
         if mayReselect, abs(point.x - dragStart.x) > 8, abs(point.y - dragStart.y) > 8 {
             mayReselect = false
             beginSelection()
@@ -161,6 +184,10 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     override func mouseUp(with event: NSEvent) {
         mayReselect = false
+        if textDrag != nil {
+            textDrag = nil
+            return
+        }
         if session.phase == .selecting {
             // A click or a tiny frame means the person changed their mind.
             guard session.frame.width >= 10, session.frame.height >= 10 else { return leave(.cancelled) }
@@ -187,6 +214,43 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if session.phase != .aiming { path.addRect(session.frame) }
         dim.path = path
         if session.phase == .aiming { petalFrame.hide() } else { petalFrame.follow(session.frame) }
+    }
+
+    // MARK: Select recognized text on the original image
+
+    private func textRow(at point: CGPoint, flags: NSEvent.ModifierFlags) -> Int? {
+        // Leave the actual frame edge to resizing. Option always grabs the frame.
+        guard !flags.contains(.option), session.frame.insetBy(dx: 3, dy: 3).contains(point),
+              !session.showsTranslation, let text = session.imageText else { return nil }
+        switch session.panel {
+        case .hidden, .shown: return text.row(at: point)
+        default: return nil
+        }
+    }
+
+    private func showSelection(_ selection: ImageText.Selection?) {
+        session.imageSelection = selection?.text ?? ""
+        guard let selection else {
+            highlight.path = nil
+            return
+        }
+        let path = CGMutablePath()
+        for box in selection.boxes {
+            let rect = box.insetBy(dx: -0.5, dy: -1).intersection(session.frame)
+            if !rect.isEmpty { path.addRoundedRect(in: rect, cornerWidth: 2, cornerHeight: 2) }
+        }
+        highlight.path = path
+    }
+
+    private func clearImageSelection() {
+        textDrag = nil
+        if !session.imageSelection.isEmpty { showSelection(nil) }
+    }
+
+    private func selectAllText() {
+        guard session.phase == .ready, session.tool == nil, !session.showsTranslation,
+              session.panel == .hidden, let text = session.imageText else { return }
+        showSelection(text.all())
     }
 
     // MARK: Drawing
@@ -302,10 +366,12 @@ final class Canvas: NSView, NSTextFieldDelegate {
     // MARK: Recognizing and translating
 
     private func forgetText() {
+        clearImageSelection()
         textTask?.cancel()
         textTask = nil
         bloom.reveal(spread: 0.15)
         session.panel = .hidden
+        session.justCopied = false
         session.selectedText = ""
         session.picking = nil
         // The keyboard may still belong to the text on the card.
@@ -353,8 +419,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
         try Task.checkCancellation()
         // The frame may have moved on while we were reading.
         guard session.frame == area, session.chosenSource == language else { throw CancellationError() }
-        session.lines = lines
+        if session.lines == nil { session.lines = lines }
         session.detected = TextTools.detectLanguage(of: Core.join(lines, flowing: true))
+        if let window, window.isKeyWindow {
+            updateCursor(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: NSEvent.modifierFlags)
+        }
         return lines
     }
 
@@ -384,7 +453,6 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     private func showText(_ lines: [RecognizedLine]) {
         session.panel = .shown(Core.join(lines, flowing: false))
-        session.copyText()
     }
 
     private func startTranslation() {
@@ -407,15 +475,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
                 let blocks = try await TextTools.translate(lines, TextTools.pair(from: source, to: session.chosenTarget?.language))
                 try Task.checkCancellation()
                 let text = blocks.map(\.text).joined(separator: "\n")
-                Clipboard.write(text)
-                // The words are in the clipboard already; the picture waits until the tiles have closed.
+                // Wait for the tiles to close before painting the translation.
                 if !Bloom.isCalm { try await Task.sleep(until: covered + .milliseconds(620)) }
                 try Task.checkCancellation()
                 session.showTranslation(blocks)
                 repaint()
                 bloom.reveal(spread: 0.7)
                 session.panel = .shown(text)
-                session.copyText()
             } catch {
                 self?.fail(error)
             }
@@ -476,8 +542,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
         let isCommand = event.modifierFlags.contains(.command)
         switch (event.keyCode, isCommand) {
         case (53, _): session.close() // Esc always leaves at once
-        case (8, true): // ⌘C takes the text while its card is open, else the picture
-            if case .shown = session.panel { session.copyText() } else { session.copyImage() }
+        case (0, true): selectAllText()
+        case (8, true):
+            // Never replace the clipboard with a screenshot while the text panel is loading.
+            if session.panel == .hidden { session.copySelectionOrImage() }
+            else { session.copyText() }
         case (36, _), (76, _): session.copyImage() // Return, Enter
         case (1, true): session.save() // ⌘S
         case (6, true): if event.modifierFlags.contains(.shift) { session.redo() } else { session.undo() } // ⌘Z
