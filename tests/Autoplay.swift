@@ -37,6 +37,7 @@ enum Autoplay {
     /// Plays the scenario, then checks that a closed screenshot gave its memory back.
     static func start(_ canvas: Canvas) {
         self.canvas = canvas
+        guard !isCheckingExits else { return }
         session = canvas.session
         print("memory with a screenshot open: \(footprint()) MB")
         Task {
@@ -45,10 +46,55 @@ enum Autoplay {
             print("memory after closing: \(footprint()) MB, canvas leaked: \(self.canvas != nil), picture leaked: \(session != nil), buffers alive: \(PixelBuffer.alive.values.sorted())")
             // Memory must settle, so KAPLYA_ROUNDS plays the whole thing several times.
             let rounds = Int(ProcessInfo.processInfo.environment["KAPLYA_ROUNDS"] ?? "") ?? 1
-            guard round < rounds, let app = NSApp.delegate as? App, let path = CommandLine.arguments.last else { exit(0) }
+            guard round < rounds, let app = NSApp.delegate as? App, let path = CommandLine.arguments.last else {
+                await checkExits()
+                exit(0)
+            }
             round += 1
             app.openDemo(path)
         }
+    }
+
+    private static var isCheckingExits = false
+
+    /// A click, a tiny frame and a single Esc must all close the screenshot, even with the card open.
+    private static func checkExits() async {
+        isCheckingExits = true
+        let exits: [(String, (Canvas) async -> Void)] = [
+            ("a click", { await drag($0, [CGPoint(x: 400, y: 300), CGPoint(x: 400, y: 300)]) }),
+            ("a tiny frame", { await drag($0, [CGPoint(x: 400, y: 300), CGPoint(x: 405, y: 304)]) }),
+            ("Esc with the card open", { canvas in
+                await drag(canvas, [CGPoint(x: 225, y: 125), CGPoint(x: 825, y: 520)])
+                await wait(2)
+                canvas.session.readText()
+                await wait(1)
+                guard case .shown = canvas.session.panel else { preconditionFailure("no card to test Esc with") }
+                pressEscape(canvas)
+            }),
+            ("Esc while typing", { canvas in
+                await drag(canvas, [CGPoint(x: 225, y: 125), CGPoint(x: 825, y: 520)])
+                canvas.session.tool = .text
+                await drag(canvas, [CGPoint(x: 480, y: 470), CGPoint(x: 480, y: 470)])
+                pressEscape(canvas)
+            }),
+        ]
+        for (name, leave) in exits {
+            guard let app = NSApp.delegate as? App, let path = CommandLine.arguments.last else { return }
+            app.openDemo(path)
+            guard let window = canvas?.window else { preconditionFailure("the demo did not open") }
+            await wait(1)
+            if let canvas { await leave(canvas) }
+            await wait(1)
+            precondition(!window.isVisible, "\(name) must close the screenshot")
+            print("closes at once: \(name)")
+        }
+    }
+
+    private static func pressEscape(_ canvas: Canvas) {
+        let window = canvas.window!
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                      characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        window.firstResponder?.keyDown(with: escape)
     }
 
     private static func footprint() -> Int {
@@ -84,8 +130,6 @@ enum Autoplay {
             session.tool = .marker
             session.color = Session.palette[1]
             await drag(canvas, [CGPoint(x: 290, y: 257), CGPoint(x: 480, y: 254), CGPoint(x: 670, y: 258)])
-            session.tool = .mosaic
-            await drag(canvas, [CGPoint(x: 275, y: 440), CGPoint(x: 420, y: 480)])
             session.tool = .pen
             session.color = Session.palette[4]
             await drag(canvas, (0...60).map { step in

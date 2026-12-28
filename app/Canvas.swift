@@ -48,7 +48,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         bloom = Bloom(session: session)
         super.init(frame: CGRect(origin: .zero, size: session.size))
         wantsLayer = true
-        layer!.contents = session.picture.image
+        layer!.contents = session.picture.surface
         layer!.contentsGravity = .resize
 
         dim.fillRule = .evenOdd
@@ -162,14 +162,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     override func mouseUp(with event: NSEvent) {
         mayReselect = false
         if session.phase == .selecting {
-            if session.frame.width < 6 || session.frame.height < 6 {
-                if frameAtStart.isEmpty {
-                    // The very first plain click takes the whole screen.
-                    session.frame = bounds
-                } else {
-                    session.frame = frameAtStart
-                }
-            }
+            // A click or a tiny frame means the person changed their mind.
+            guard session.frame.width >= 10, session.frame.height >= 10 else { return leave(.cancelled) }
             session.phase = .ready
             updateFrame()
             repaint()
@@ -204,9 +198,6 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if tool == .marker {
             width *= 4
             color = color & 0xFFFFFF00 | 0x66
-        } else if tool == .mosaic {
-            // Never finer than 10 points, or small text could still be guessed.
-            width = (8 + session.thickness) * scale
         }
         let x = Float(point.x * scale), y = Float(point.y * scale)
         draft = Annotation(shape: Shape(kind: tool.rawValue, color: color, width: Float(width), x0: x, y0: y, x1: x, y1: y, first_point: 0, point_count: 0))
@@ -283,7 +274,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(insertNewline(_:)) || selector == #selector(cancelOperation(_:)) else { return false }
+        if selector == #selector(cancelOperation(_:)) {
+            session.close()
+            return true
+        }
+        guard selector == #selector(insertNewline(_:)) else { return false }
         commitText()
         window?.makeFirstResponder(self)
         return true
@@ -480,7 +475,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private func handleKey(_ event: NSEvent) -> Bool {
         let isCommand = event.modifierFlags.contains(.command)
         switch (event.keyCode, isCommand) {
-        case (53, _): if session.panel != .hidden { closeCard() } else { session.close() } // Esc
+        case (53, _): session.close() // Esc always leaves at once
         case (8, true): // ⌘C takes the text while its card is open, else the picture
             if case .shown = session.panel { session.copyText() } else { session.copyImage() }
         case (36, _), (76, _): session.copyImage() // Return, Enter

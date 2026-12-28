@@ -7,7 +7,6 @@ pub const KIND_LINE: u32 = 3
 pub const KIND_ARROW: u32 = 4
 pub const KIND_RECTANGLE: u32 = 5
 pub const KIND_ELLIPSE: u32 = 6
-pub const KIND_MOSAIC: u32 = 7
 
 /// One annotation in image pixels. The layout is shared with Swift (see `app/kaplya_core.h`).
 /// Pen and marker use `points`, everything else uses the two corners.
@@ -15,7 +14,7 @@ pub const KIND_MOSAIC: u32 = 7
 pub struct Shape {
     pub kind: u32
     pub color: u32 // 0xRRGGBBAA
-    pub width: f32 // stroke width, or the block size of a mosaic
+    pub width: f32
     pub x0: f32
     pub y0: f32
     pub x1: f32
@@ -79,8 +78,7 @@ pub fn shape_area(s: Shape, points: [f32]) -> Area {
             bottom = std.f32.max(bottom, y)
         }
     }
-    let margin: f32 = 0.0
-    if s.kind != KIND_MOSAIC { margin = s.width / 2.0 + 2.0 }
+    let margin = s.width / 2.0 + 2.0
     if s.kind == KIND_ARROW { margin += arrow_head_length(s) }
     Area {
         left: std.f32.floor(left - margin).to_i64()
@@ -246,60 +244,9 @@ priv fn blend_mask(mask: Mask, color: u32, view: Area, mut out: [u8]) {
     }
 }
 
-/// Replaces each block with its average colour. It always reads the original picture, so a block
-/// looks the same whichever part of the picture is being repainted.
-priv fn paint_mosaic(base: [u8], stride: i64, picture: Area, s: Shape, view: Area, mut out: [u8]) {
-    let area = shape_area(s, []).overlap(picture)
-    let block = std.num.max(std.f32.round(s.width).to_i64(), 2)
-    let block_top = area.top
-    while block_top < area.bottom {
-        let block_left = area.left
-        while block_left < area.right {
-            let cell = Area { left: block_left, top: block_top, right: block_left + block, bottom: block_top + block }.overlap(area)
-            let visible = cell.overlap(view)
-            if !visible.is_empty() {
-                let blue: u64 = 0
-                let green: u64 = 0
-                let red: u64 = 0
-                let y = cell.top
-                while y < cell.bottom {
-                    let at = (y * stride + cell.left * 4).to_u64()
-                    let end = at + ((cell.right - cell.left) * 4).to_u64()
-                    while at < end {
-                        blue += base[at].to_u64()
-                        green += base[at + 1].to_u64()
-                        red += base[at + 2].to_u64()
-                        at += 4
-                    }
-                    y += 1
-                }
-                let pixels = ((cell.right - cell.left) * (cell.bottom - cell.top)).to_u64()
-                let average_blue = (blue / pixels).to_u8()
-                let average_green = (green / pixels).to_u8()
-                let average_red = (red / pixels).to_u8()
-                let row = visible.top
-                while row < visible.bottom {
-                    let to = (((row - view.top) * (view.right - view.left) + visible.left - view.left) * 4).to_u64()
-                    let to_end = to + ((visible.right - visible.left) * 4).to_u64()
-                    while to < to_end {
-                        out[to] = average_blue
-                        out[to + 1] = average_green
-                        out[to + 2] = average_red
-                        to += 4
-                    }
-                    row += 1
-                }
-            }
-            block_left += block
-        }
-        block_top += block
-    }
-}
-
 /// Paints the part `view` of the picture with all its shapes into `out` (tightly packed BGRA).
 /// Returns 1 when it painted, 0 when the sizes don't fit together.
 pub fn paint(base: [u8], width: i64, height: i64, stride: i64, shapes: [Shape], points: [f32], view: Area, mut out: [u8]) -> u32 {
-    let picture = Area { left: 0, top: 0, right: width, bottom: height }
     if view.is_empty() || view.left < 0 || view.top < 0 || view.right > width || view.bottom > height { return 0 }
     let row_bytes = (view.right - view.left) * 4
     if out.len() < (row_bytes * (view.bottom - view.top)).to_u64() { return 0 }
@@ -314,9 +261,7 @@ pub fn paint(base: [u8], width: i64, height: i64, stride: i64, shapes: [Shape], 
     }
 
     for s in shapes {
-        if s.kind == KIND_MOSAIC {
-            paint_mosaic(base, stride, picture, s, view, mut out)
-        } else if s.kind >= KIND_PEN && s.kind <= KIND_ELLIPSE {
+        if s.kind >= KIND_PEN && s.kind <= KIND_ELLIPSE {
             let area = shape_area(s, points).overlap(view)
             if !area.is_empty() {
                 let size = ((area.right - area.left) * (area.bottom - area.top)).to_u64()

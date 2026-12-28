@@ -2,10 +2,10 @@ import AppKit
 import Observation
 
 enum Tool: UInt32, CaseIterable, Identifiable {
-    case pen = 1, marker, line, arrow, rectangle, ellipse, mosaic, text
+    case pen = 1, marker, line, arrow, rectangle, ellipse, text
     var id: UInt32 { rawValue }
 
-    static let toolbar: [Tool] = [.pen, .marker, .arrow, .rectangle, .ellipse, .text, .mosaic]
+    static let toolbar: [Tool] = [.pen, .marker, .arrow, .rectangle, .ellipse, .text]
 
     var icon: String {
         switch self {
@@ -15,7 +15,6 @@ enum Tool: UInt32, CaseIterable, Identifiable {
         case .arrow: "arrow.up.right"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
-        case .mosaic: "square.grid.3x3.fill"
         case .text: "character.cursor.ibeam"
         }
     }
@@ -28,7 +27,6 @@ enum Tool: UInt32, CaseIterable, Identifiable {
         case .arrow: "Стрелка"
         case .rectangle: "Рамка"
         case .ellipse: "Овал"
-        case .mosaic: "Мозаика: спрятать кусочек"
         case .text: "Надпись"
         }
     }

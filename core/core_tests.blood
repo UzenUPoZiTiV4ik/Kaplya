@@ -26,7 +26,7 @@ test "a part of the picture looks the same as in the whole picture" {
         Shape { kind: KIND_MARKER, color: 0x00FF0080, width: 9.0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, first_point: 0, point_count: 3 },
         shape(KIND_ARROW, 0x112233FF, 3.0, 35.0, 35.0, 4.0, 12.0),
         shape(KIND_ELLIPSE, 0xFFFFFFFF, 2.0, 8.0, 8.0, 30.0, 25.0),
-        shape(KIND_MOSAIC, 0, 7.0, 10.0, 10.0, 33.0, 33.0),
+        shape(KIND_RECTANGLE, 0x336699FF, 3.0, 10.0, 10.0, 33.0, 33.0),
     ]
     let full = white_picture(40, 40)
     assert paint(base, 40, 40, 160, shapes, points, whole(40), mut full) == 1
@@ -37,13 +37,12 @@ test "a part of the picture looks the same as in the whole picture" {
     }
 }
 
-test "mosaic hides detail and off-screen shapes are harmless" {
+test "off-screen and empty shapes are harmless" {
     let base = white_picture(16, 16)
-    for i in 0..base.len() { if i / 4 % 2 == 0 { base[i] = 0 } }
     let out = white_picture(16, 16)
-    let shapes: Vec<Shape> = [shape(KIND_MOSAIC, 0, 8.0, -20.0, -20.0, 40.0, 40.0), shape(KIND_PEN, 0xFF, 4.0, 0.0, 0.0, 0.0, 0.0)]
+    let shapes: Vec<Shape> = [shape(KIND_RECTANGLE, 0xFF, 8.0, -20.0, -20.0, 40.0, 40.0), shape(KIND_PEN, 0xFF, 4.0, 0.0, 0.0, 0.0, 0.0)]
     assert paint(base, 16, 16, 64, shapes, [], whole(16), mut out) == 1
-    assert out[0] == 127 && out[4] == 127
+    for i in 0..out.len() { assert out[i] == 255 }
 }
 
 test "wrong sizes are refused" {

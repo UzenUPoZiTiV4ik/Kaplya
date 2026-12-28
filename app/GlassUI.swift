@@ -2,10 +2,10 @@ import SwiftUI
 import Translation
 
 extension View {
-    /// Our own glass. Apple's `glassEffect` blurs what is behind it in every variant, even `.clear`,
-    /// so this one is just a see-through dark tint with light caught on its rim.
-    func crystal(_ shape: some InsettableShape, tint: Color = .black.opacity(0.62)) -> some View {
+    /// Our own glass: the system glass blurs what is behind, a dark tint and light on the rim go on top.
+    func crystal(_ shape: some InsettableShape, tint: Color = .black.opacity(0.35)) -> some View {
         background {
+            Color.clear.glassEffect(.regular, in: shape)
             shape.fill(tint)
             shape.fill(LinearGradient(colors: [.white.opacity(0.13), .clear], startPoint: .top, endPoint: .center))
         }
@@ -163,20 +163,18 @@ private struct Toolbar: View {
 
     private var inks: some View {
         HStack(spacing: 9) {
-            if session.tool != .mosaic {
-                ForEach(Session.palette, id: \.self) { color in
-                    let isChosen = session.color == color
-                    Button { session.color = color } label: {
-                        Circle()
-                            .fill(Color(nsColor: NSColor(packed: color, space: CGColorSpace(name: CGColorSpace.sRGB)!)))
-                            .overlay(Circle().strokeBorder(.white.opacity(isChosen ? 1 : 0.25), lineWidth: isChosen ? 2.5 : 1))
-                            .frame(width: 20, height: 20)
-                            .scaleEffect(isChosen ? 1.2 : 1)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .animation(.bouncy, value: isChosen)
+            ForEach(Session.palette, id: \.self) { color in
+                let isChosen = session.color == color
+                Button { session.color = color } label: {
+                    Circle()
+                        .fill(Color(nsColor: NSColor(packed: color, space: CGColorSpace(name: CGColorSpace.sRGB)!)))
+                        .overlay(Circle().strokeBorder(.white.opacity(isChosen ? 1 : 0.25), lineWidth: isChosen ? 2.5 : 1))
+                        .frame(width: 20, height: 20)
+                        .scaleEffect(isChosen ? 1.2 : 1)
+                        .contentShape(.circle)
                 }
+                .buttonStyle(.plain)
+                .animation(.bouncy, value: isChosen)
             }
             Slider(value: Binding(get: { session.thickness }, set: { session.thickness = $0 }), in: 2...14)
                 .controlSize(.small)
@@ -232,7 +230,7 @@ private struct TextCard: View {
         }
         .padding(16)
         .frame(width: TextCard.width, alignment: .leading)
-        .crystal(.rect(cornerRadius: 26), tint: .black.opacity(0.8))
+        .crystal(.rect(cornerRadius: 26), tint: .black.opacity(0.55))
         .catchesClicks("card", session)
         .scaleEffect(isOpen ? 1 : 0.3, anchor: isOnRight ? .leading : .trailing)
         .opacity(isOpen ? 1 : 0)
@@ -264,7 +262,7 @@ private struct TextCard: View {
                 languageChip(source.map { ReadableLanguage.name(of: TextTools.pair(from: $0, to: session.chosenTarget?.language).target) } ?? "Русский", .target)
             }
             Spacer(minLength: 0)
-            IconButton(icon: "xmark", hint: "Закрыть карточку Esc", action: session.closeText)
+            IconButton(icon: "xmark", hint: "Закрыть карточку", action: session.closeText)
         }
     }
 
@@ -404,7 +402,7 @@ private struct CardText: NSViewRepresentable {
         view.autoresizingMask = [.width]
         view.selectedTextAttributes = [.backgroundColor: NSColor(red: 0.55, green: 0.45, blue: 0.95, alpha: 0.7)]
         view.delegate = context.coordinator
-        view.onEscape = session.closeText
+        view.onEscape = session.close
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true

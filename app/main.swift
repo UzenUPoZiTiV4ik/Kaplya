@@ -138,12 +138,14 @@ final class App: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
         self.window = window
+        Reader.shared.start()
         canvas.arrive(at: mouse)
     }
 
     private func finish(_ outcome: Canvas.Outcome, scale: CGFloat) {
         guard let closing = window else { return }
         window = nil
+        Reader.shared.stop() // gives the memory of the text models back
         let screen = closing.screen
         closing.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup({ context in
@@ -187,7 +189,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// Opens a picture from disk in a normal window: a way to try everything without screen access.
     func openDemo(_ path: String) {
-        guard let source = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil), let picture = Picture(source) else {
+        guard let source = loadImage(path), let picture = Picture(source) else {
             FileHandle.standardError.write(Data("cannot read \(path)\n".utf8))
             exit(1)
         }
@@ -201,9 +203,15 @@ final class App: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Reads a picture without the system's cache, which would keep every opened file in memory.
+func loadImage(_ path: String) -> CGImage? {
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    return CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, options).flatMap { CGImageSourceCreateImageAtIndex($0, 0, options) }
+}
+
 /// `--read FILE` prints the recognized text and its translation with timings.
 func readFromTerminal(_ path: String) async {
-    guard let source = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil), let picture = Picture(source) else { return print("cannot read \(path)") }
+    guard let source = loadImage(path), let picture = Picture(source) else { return print("cannot read \(path)") }
     let clock = ContinuousClock()
     do {
         let start = clock.now
@@ -219,7 +227,9 @@ func readFromTerminal(_ path: String) async {
     }
 }
 
-if let index = CommandLine.arguments.firstIndex(of: "--read"), CommandLine.arguments.count > index + 1 {
+if CommandLine.arguments.contains("--reader") {
+    await ReaderHelper.serve()
+} else if let index = CommandLine.arguments.firstIndex(of: "--read"), CommandLine.arguments.count > index + 1 {
     await readFromTerminal(CommandLine.arguments[index + 1])
 } else {
     let app = NSApplication.shared

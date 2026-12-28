@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 
 typealias Shape = kaplya_Shape
 typealias Tile = kaplya_Tile
@@ -10,18 +11,33 @@ final class PixelBuffer {
     let context: CGContext
     let bytes: UnsafeMutablePointer<UInt8>
     let byteCount: Int
+    /// Memory shared with the graphics chip. A layer shows it as it is, while for an ordinary image
+    /// macOS makes two more full copies and keeps them in a cache.
+    let surface: IOSurface?
     #if TEST_BUILD
     nonisolated(unsafe) static var alive: [ObjectIdentifier: String] = [:]
     #endif
 
-    init?(width: Int, height: Int, colorSpace: CGColorSpace) {
+    init?(width: Int, height: Int, colorSpace: CGColorSpace, isShared: Bool = false) {
         guard width > 0, height > 0 else { return nil }
-        byteCount = width * height * 4
-        bytes = .allocate(capacity: byteCount)
-        bytes.initialize(repeating: 0, count: byteCount)
+        var stride = width * 4
+        if isShared {
+            guard let shared = IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]) else { return nil }
+            if let space = colorSpace.copyPropertyList() { IOSurfaceSetValue(shared, kIOSurfaceColorSpace, space) }
+            shared.lock(options: [], seed: nil)
+            surface = shared
+            stride = shared.bytesPerRow
+            byteCount = stride * height
+            bytes = shared.baseAddress.assumingMemoryBound(to: UInt8.self)
+        } else {
+            surface = nil
+            byteCount = stride * height
+            bytes = .allocate(capacity: byteCount)
+            bytes.initialize(repeating: 0, count: byteCount)
+        }
         let layout = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let context = CGContext(data: bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace, bitmapInfo: layout) else {
-            bytes.deallocate()
+        guard let context = CGContext(data: bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: stride, space: colorSpace, bitmapInfo: layout) else {
+            if surface == nil { bytes.deallocate() }
             return nil
         }
         self.context = context
@@ -34,7 +50,7 @@ final class PixelBuffer {
         #if TEST_BUILD
         PixelBuffer.alive[ObjectIdentifier(self)] = nil
         #endif
-        bytes.deallocate()
+        if surface == nil { bytes.deallocate() }
     }
 
     /// Runs AppKit drawing in picture coordinates, when the buffer holds the part `area`.
@@ -49,6 +65,9 @@ final class PixelBuffer {
         context.restoreGState()
     }
 
+    /// Hands shared memory over to the graphics chip. Nothing may be drawn after this.
+    func finishShared() { surface?.unlock(options: [], seed: nil) }
+
     /// The image keeps this buffer alive. Nothing may be drawn after this.
     func finish() -> CGImage? {
         guard let provider = CGDataProvider(dataInfo: Unmanaged.passRetained(self).toOpaque(), data: bytes, size: byteCount, releaseData: { info, _, _ in
@@ -60,19 +79,21 @@ final class PixelBuffer {
 }
 
 /// The frozen screen: raw pixels for Blood and the same pixels as an image for the screen.
-final class Picture {
+/// Nothing in it changes after `init`, so any thread may read it.
+final class Picture: @unchecked Sendable {
     let width: Int
     let height: Int
     let stride: Int
-    let image: CGImage
     let colorSpace: CGColorSpace
+    /// What a layer should show.
+    var surface: IOSurface? { buffer.surface }
     private let buffer: PixelBuffer
     private var bytes: UnsafePointer<UInt8> { UnsafePointer(buffer.bytes) }
     private var byteCount: Int { buffer.byteCount }
 
     /// The same picture with something drawn on it, in picture pixels with y growing downwards.
     func copy(drawing draw: () -> Void) -> Picture? {
-        guard let copy = PixelBuffer(width: width, height: height, colorSpace: colorSpace) else { return nil }
+        guard let copy = PixelBuffer(width: width, height: height, colorSpace: colorSpace, isShared: true) else { return nil }
         copy.bytes.update(from: bytes, count: byteCount)
         copy.drawFlipped(from: CGRect(x: 0, y: 0, width: width, height: height), draw)
         return Picture(copy)
@@ -80,19 +101,26 @@ final class Picture {
 
     convenience init?(_ source: CGImage) {
         let space = source.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let buffer = PixelBuffer(width: source.width, height: source.height, colorSpace: space) else { return nil }
+        guard let buffer = PixelBuffer(width: source.width, height: source.height, colorSpace: space, isShared: true) else { return nil }
         buffer.context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
         self.init(buffer)
     }
 
-    private init?(_ buffer: PixelBuffer) {
-        guard let image = buffer.finish() else { return nil }
+    private init(_ buffer: PixelBuffer) {
+        buffer.finishShared()
         self.buffer = buffer
-        self.image = image
         width = buffer.context.width
         height = buffer.context.height
         stride = buffer.context.bytesPerRow
         colorSpace = buffer.context.colorSpace!
+    }
+
+    /// The rows of one part, tightly packed.
+    func pixels(in area: CGRect) -> Data {
+        let rowBytes = Int(area.width) * 4
+        var data = Data(capacity: rowBytes * Int(area.height))
+        for row in Int(area.minY)..<Int(area.maxY) { data.append(bytes + row * stride + Int(area.minX) * 4, count: rowBytes) }
+        return data
     }
 
     /// Whole pixels inside the picture.

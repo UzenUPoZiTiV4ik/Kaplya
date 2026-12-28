@@ -3,11 +3,6 @@ import NaturalLanguage
 import Translation
 import Vision
 
-struct RecognizedLine: Sendable {
-    let text: String
-    let box: CGRect // picture pixels, y grows downwards
-}
-
 /// A sentence or paragraph with its translation and its place on the picture.
 struct TranslatedBlock {
     let text: String
@@ -48,12 +43,14 @@ struct LanguagePair: Equatable {
 
 enum TextToolError: LocalizedError {
     case unknownLanguage
+    case readingFailed
     case unsupported(LanguagePair)
     case needsDownload(LanguagePair)
 
     var errorDescription: String? {
         switch self {
         case .unknownLanguage: "Не понял, какой это язык"
+        case .readingFailed: "Не получилось прочитать, попробуй ещё раз"
         case .unsupported(let pair): "macOS не умеет переводить \(pair.label)"
         case .needsDownload(let pair): "Для \(pair.label) нужно один раз скачать язык"
         }
@@ -64,41 +61,34 @@ enum TextTools {
     /// Reads text on this Mac. Nothing is sent anywhere.
     static func recognize(_ picture: Picture, in area: CGRect, language: ReadableLanguage? = nil) async throws -> [RecognizedLine] {
         let area = picture.clip(area)
-        guard let crop = picture.image.cropping(to: area) else { return [] }
-        return try await Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.automaticallyDetectsLanguage = language == nil
-            request.recognitionLanguages = language.map { [$0.visionID] } ?? ["ru-RU", "en-US"]
-            try VNImageRequestHandler(cgImage: crop).perform([request])
-            return (request.results ?? []).compactMap { observation in
-                guard let best = observation.topCandidates(1).first else { return nil }
-                let box = observation.boundingBox
-                return RecognizedLine(text: best.string, box: CGRect(
-                    x: area.minX + box.minX * area.width, y: area.minY + (1 - box.maxY) * area.height,
-                    width: box.width * area.width, height: box.height * area.height))
-            }
-        }.value
+        guard !area.isEmpty else { return [] }
+        return try await Reader.shared.read(picture, in: area, language: language?.visionID)
     }
 
-    /// macOS prepares its text model on the very first use, which can take half a minute.
-    /// Doing it once per macOS version, at low priority, means nobody has to wait for it, and
-    /// later launches don't load the model until there is something to read.
+    /// macOS prepares its text models on the first use after every update of the system or of Kaplya,
+    /// which can take half a minute. Doing it right after the launch means nobody has to wait for it.
     static func warmUp() {
         let key = "textModelReadyFor"
-        let system = ProcessInfo.processInfo.operatingSystemVersionString
-        guard UserDefaults.standard.string(forKey: key) != system else { return }
+        let attributes = Bundle.main.executablePath.flatMap { try? FileManager.default.attributesOfItem(atPath: $0) }
+        let built = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let version = "\(ProcessInfo.processInfo.operatingSystemVersionString) \(built)"
+        guard UserDefaults.standard.string(forKey: key) != version else { return }
         Task.detached(priority: .utility) {
-            guard let buffer = PixelBuffer(width: 240, height: 80, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else { return }
-            let context = buffer.context
-            context.setFillColor(.white)
-            context.fill(CGRect(x: 0, y: 0, width: 240, height: 80))
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-            NSAttributedString(string: "Hello мир", attributes: [.font: NSFont.systemFont(ofSize: 36)]).draw(at: CGPoint(x: 20, y: 20))
-            NSGraphicsContext.current = nil
+            // Big enough to be read both whole and in pieces.
+            let size = CGSize(width: 1600, height: 1000)
+            guard let buffer = PixelBuffer(width: Int(size.width), height: Int(size.height), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else { return }
+            buffer.context.setFillColor(.white)
+            buffer.context.fill(CGRect(origin: .zero, size: size))
+            buffer.drawFlipped(from: CGRect(origin: .zero, size: size)) {
+                for (row, height) in [60.0, 36, 24, 16].enumerated() {
+                    NSAttributedString(string: "Hello мир", attributes: [.font: NSFont.systemFont(ofSize: height)]).draw(at: CGPoint(x: 40, y: 60 + row * 200))
+                }
+            }
             guard let image = buffer.finish(), let picture = Picture(image) else { return }
-            guard (try? await recognize(picture, in: CGRect(x: 0, y: 0, width: 240, height: 80))) != nil else { return }
-            UserDefaults.standard.set(system, forKey: key)
+            let reader = Reader()
+            defer { reader.stop() }
+            guard (try? await reader.read(picture, in: CGRect(origin: .zero, size: size), language: nil, timeout: 180)) != nil else { return }
+            UserDefaults.standard.set(version, forKey: key)
         }
     }
 
