@@ -1,68 +1,77 @@
+<p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
+
 <p align="center">
-  <img src="docs/kaplya.png" width="100%" alt="Капля">
+  <img src="docs/kaplya-en.png" width="100%" alt="Kaplya">
 </p>
 
 <p align="center">
-  <strong>Снимок экрана, пометки и перевод прямо на картинке.</strong><br>
-  Нажми <kbd>⌘</kbd> <kbd>E</kbd>, выдели область и скопируй картинку или текст.
+  <strong>Capture part of your screen, mark it up, or translate text right on the image.</strong><br>
+  Press <kbd>⌘</kbd> <kbd>E</kbd> and drag to select an area. Copy the screenshot or just the words.
 </p>
 
 <p align="center">
-  <a href="https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest/download/Kaplya.dmg"><img src="docs/download.png" width="258" alt="Скачать Каплю для macOS"></a>
+  <a href="https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest/download/Kaplya.dmg"><img src="docs/download-en.png" width="258" alt="Download Kaplya for macOS"></a>
   <br>
-  <sub>macOS 26+ · Apple Silicon (M1 и новее) · <a href="https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest">Релиз и SHA-256</a></sub>
+  <sub>macOS 26+ · Apple silicon (M1 or later) · <a href="https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest">Release notes &amp; SHA-256</a></sub>
 </p>
 
-![Капля распознала текст на снимке. Маркер и стрелка выделяют нужную строку.](docs/preview.png)
+![Kaplya highlights a sentence with an arrow and a marker, and shows the recognized text in a separate panel.](docs/preview.png)
 
-## Установка
+Kaplya is a Mac menu bar app. It uses Apple Vision to recognize text and Apple Translation to translate it on your Mac. **Screenshots stay on your device.** Once you download the languages you need, translation works offline.
 
-1. [Скачай Kaplya.dmg](https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest/download/Kaplya.dmg), открой его и перетащи **Kaplya** в **«Программы»**.
-2. Запусти Каплю из «Программ». Значок капли появится в строке меню рядом с часами, а не в Dock.
-3. Разреши **Kaplya** запись экрана в **Системных настройках → Конфиденциальность и безопасность → Запись экрана и системного звука**. Перезапусти приложение.
+**The app interface is in Russian.** This guide includes the Russian button labels so you can follow along. You can change both translation languages independently of the interface.
+
+## Install
+
+1. [Download Kaplya.dmg](https://github.com/UzenUPoZiTiV4ik/Kaplya/releases/latest/download/Kaplya.dmg), open it, and drag **Kaplya** to **Applications**.
+2. Launch Kaplya from Applications. Look for the **drop icon in the menu bar** near the clock. Kaplya doesn't appear in the Dock.
+3. In **System Settings → Privacy & Security → Screen & System Audio Recording**, enable **Kaplya**. Quit and reopen the app.
 
 > [!IMPORTANT]
-> У сборки нет подписи Apple Developer ID и нотариализации. Если macOS не даёт открыть приложение из-за неизвестного разработчика, после первой попытки запуска открой **Системные настройки → Конфиденциальность и безопасность**. Найди сообщение о Kaplya и нажми **«Всё равно открыть»**, только если доверяешь скачанной сборке.
+> This release isn't signed with an Apple Developer ID or notarized by Apple. If macOS blocks the first launch because it can't verify the developer, open **System Settings → Privacy & Security** after trying to launch Kaplya. Find the message about Kaplya and choose **Open Anyway** only if you trust the download.
 
-**Обновление:** выбери в меню капли «Выйти», установи новую версию поверх старой и запусти её. Если система снова запросит доступ к экрану, удали старую запись Kaplya из списка разрешений и добавь новую.
+**To update**, click the drop icon and choose **Выйти** (Quit). Replace the old app in Applications, then reopen it. If macOS keeps asking for screen access even though it's enabled, remove the old Kaplya entry from the permissions list and add the new app.
 
-## Своё сочетание клавиш
+## Take your first screenshot
 
-Нажми **каплю в строке меню → Сочетание клавиш…**. Набери удобную комбинацию, например **⇧⌘E**, и нажми **«Сохранить»**. Перезапуск не нужен.
+Press **⌘E** and drag a rectangle around what you want to capture. On a multi-display setup, Kaplya captures the screen under your pointer. You can move or resize the selection before copying it.
+
+- **Mark up the image.** Draw with the pen or highlighter, add arrows, rectangles, ellipses, or text, and adjust the color and stroke width.
+- **Copy text from an image.** Click the text recognition icon in the toolbar. Kaplya copies the text to your clipboard and opens a panel. For just one sentence, select it in the panel and press **⌘C**.
+- **Translate in place.** Click **Перевести** (Translate). Kaplya places the translation over the original text. Click **Оригинал** (Original) to switch back.
+- **Share the result.** Press **Return** to copy the image with your edits, or **⌘S** to save a PNG.
+
+![The same screenshot with an English passage translated into Russian, both on the image and in the text panel.](docs/translation.png)
+
+By default, Kaplya translates Russian into English and other languages into Russian. Click the language names at the top of the panel to choose a different pair. If a language is missing, click **Скачать язык** (Download language) and follow the macOS prompt.
+
+## Change the capture shortcut
+
+Click the **drop icon → Сочетание клавиш…** (Keyboard Shortcut). Press the new combination, such as **⇧⌘E**, then click **Сохранить** (Save). It takes effect immediately and survives a restart.
 
 <p align="center">
-  <img src="docs/shortcut.png" width="406" alt="Настройка сочетания для снимка экрана: ⇧⌘E">
+  <img src="docs/shortcut.png" width="406" alt="Capture shortcut editor showing Shift-Command-E">
 </p>
 
-- Клавиша с **⌘**, **⌥** или **⌃** работает в любой раскладке. Можно добавить **⇧** или выбрать отдельную клавишу **F1-F20**.
-- Если macOS не даёт назначить сочетание, прежнее остаётся в силе. Снимок всегда можно сделать через меню капли.
-- **Esc** отменяет изменения. Чтобы вернуть исходную комбинацию, нажми **«Вернуть ⌘E» → «Сохранить»**.
+- Use a key with **⌘ Command**, **⌥ Option**, or **⌃ Control**. You can also add **⇧ Shift** or use a function key (**F1-F20**) on its own.
+- If macOS rejects the new shortcut, Kaplya keeps the previous one. You can always click **Сделать снимок** (Take Screenshot) in the menu.
+- Press **Esc** to cancel. To restore the default, click **Вернуть ⌘E** (Restore ⌘E), then **Сохранить** (Save).
 
-## Что можно сделать со снимком
+## Editor shortcuts
 
-- **Отметить важное.** Кисть, маркер, стрелка, рамка, овал и надписи. Цвет и толщину можно менять.
-- **Забрать текст.** Нажми значок текста в рамке. Капля сразу положит распознанный текст в буфер. Нужна одна строка? Выдели её в карточке и нажми **⌘C**.
-- **Перевести на месте.** Нажми «Перевести». Английский и другие языки по умолчанию переводятся на русский, русский на английский. Оба языка можно поменять в карточке. Кнопка «Оригинал» вернёт исходную картинку.
-
-![Перевод с английского на русский на том же снимке](docs/translation.png)
-
-**Снимки остаются на Mac.** Капля использует Apple Vision для распознавания и Apple Translation для перевода. Для перевода нужно один раз скачать языки, дальше можно работать без интернета.
-
-## Клавиши в редакторе
-
-| Клавиши | Действие |
+| Shortcut | Action |
 |:---|:---|
-| <kbd>⌘C</kbd> | Скопировать снимок, а при открытой карточке - текст |
-| <kbd>Enter</kbd> или двойной клик по выделению | Скопировать снимок |
-| <kbd>⌘S</kbd> | Сохранить PNG |
-| <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Отменить / вернуть правку |
-| <kbd>Shift</kbd> при рисовании | Ровная стрелка, квадрат или круг |
-| <kbd>Esc</kbd> | Закрыть снимок |
+| <kbd>⌘C</kbd> | Copy the image, or copy text while the text panel is open |
+| <kbd>Return</kbd> or double-click the selection | Copy the image |
+| <kbd>⌘S</kbd> | Save as PNG |
+| <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / redo an edit |
+| Hold <kbd>Shift</kbd> while drawing | Constrain an arrow or draw a square or circle |
+| <kbd>Esc</kbd> | Close the screenshot editor |
 
 <details>
-<summary><strong>Сборка из исходников</strong></summary>
+<summary><strong>Build from source</strong></summary>
 
-Нужен Mac с Apple Silicon и Xcode с SDK macOS 26.4 или новее. Для установки из DMG инструменты разработчика не нужны.
+For a local build, use an Apple silicon Mac with Xcode and the macOS 26.4 SDK or later. You don't need developer tools to install the DMG.
 
 ```sh
 git clone https://github.com/UzenUPoZiTiV4ik/Kaplya.git
@@ -70,8 +79,10 @@ cd Kaplya
 ./install.sh
 ```
 
-Скрипт скачает Blood 0.0.24, проверит SHA-256, запустит тесты, соберёт Каплю и откроет её из «Программ». Для обновления выполни `git pull --ff-only` и снова `./install.sh`. Личный сертификат для локальных сборок хранится в `~/Library/Application Support/Kaplya Signing`. Не публикуй эту папку.
+The installer downloads Blood 0.0.24, verifies its SHA-256 checksum, runs the core tests, builds Kaplya, and launches it from Applications. To update a local build, run `git pull --ff-only` and then `./install.sh` again.
 
-Как устроены Swift-оболочка и ядро на Blood, как запустить тесты и собрать DMG: [PROJECT.md](PROJECT.md).
+The installer creates a local signing identity in `~/Library/Application Support/Kaplya Signing` so macOS can recognize subsequent builds. Keep this folder private.
+
+The Swift app lives in [app/](app/) and the Blood drawing and selection engine in [core/](core/). See [PROJECT.md](PROJECT.md) (in Russian) for architecture, tests, and DMG packaging.
 
 </details>
