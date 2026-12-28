@@ -33,7 +33,9 @@ private final class OverlayWindow: NSWindow {
 @MainActor
 final class App: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private var hotKey: EventHotKeyRef?
+    private let hotKey = CaptureHotKey()
+    private var shortcutPanel: ShortcutPanel?
+    private let shoot = NSMenuItem(title: "", action: #selector(capture), keyEquivalent: "")
     private var window: NSWindow?
     private var isCapturing = false
     private var previousApp: NSRunningApplication?
@@ -54,26 +56,44 @@ final class App: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "drop.halffull", accessibilityDescription: "Капля")
         let menu = NSMenu()
-        let shoot = NSMenuItem(title: "Сделать снимок", action: #selector(capture), keyEquivalent: "e")
-        shoot.keyEquivalentModifierMask = [.command]
+        let settings = NSMenuItem(title: "Сочетание клавиш…", action: #selector(editShortcut), keyEquivalent: "")
+        settings.target = self
         shoot.target = self
         menu.addItem(shoot)
+        menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
     }
 
-    /// The system calls us only when ⌘E is pressed: no polling and no access to other keys.
+    /// macOS sends only the registered shortcut, never the rest of the keyboard.
     private func installHotKey() {
         var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
             let app = Unmanaged<App>.fromOpaque(context!).takeUnretainedValue()
-            MainActor.assumeIsolated { app.capture() }
+            MainActor.assumeIsolated {
+                if let panel = app.shortcutPanel, panel.isKeyWindow { panel.select(app.hotKey.current) }
+                else { app.capture() }
+            }
             return noErr
         }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), nil)
-        let status = RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(cmdKey), EventHotKeyID(signature: 0x4B50_4C59, id: 1), GetApplicationEventTarget(), 0, &hotKey)
-        if status != noErr { NSLog("Kaplya: ⌘E is taken by another app (\(status))") }
+        _ = applyShortcut(hotKey.current)
+    }
+
+    private func applyShortcut(_ shortcut: Shortcut) -> Bool {
+        let saved = hotKey.activate(shortcut)
+        let label = hotKey.current.label
+        shoot.title = hotKey.isActive ? "Сделать снимок   \(label)" : "Сделать снимок   (\(label) недоступно)"
+        return saved
+    }
+
+    @objc private func editShortcut() {
+        if shortcutPanel?.isVisible != true {
+            shortcutPanel = ShortcutPanel(hotKey: hotKey) { [weak self] in self?.applyShortcut($0) ?? false }
+        }
+        NSApp.activate()
+        shortcutPanel?.makeKeyAndOrderFront(nil)
     }
 
     @objc func capture() {
