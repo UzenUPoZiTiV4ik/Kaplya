@@ -89,11 +89,20 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc private func editShortcut() {
-        if shortcutPanel?.isVisible != true {
-            shortcutPanel = ShortcutPanel(hotKey: hotKey) { [weak self] in self?.applyShortcut($0) ?? false }
+        Task { [self] in
+            let backdrop = shortcutPanel?.isVisible == true ? nil : await smallScreenshot()
+            if shortcutPanel?.isVisible != true {
+                shortcutPanel = ShortcutPanel(hotKey: hotKey, backdrop: backdrop) { [weak self] in self?.applyShortcut($0) ?? false }
+            }
+            NSApp.activate()
+            shortcutPanel?.makeKeyAndOrderFront(nil)
         }
-        NSApp.activate()
-        shortcutPanel?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Colours for the header of the shortcut window. Never asks for access, and nothing is kept or saved.
+    private func smallScreenshot() async -> Picture? {
+        guard CGPreflightScreenCaptureAccess(), let screen = NSScreen.main else { return nil }
+        return (try? await shoot(screen, width: 480)).flatMap { Picture($0) }
     }
 
     @objc func capture() {
@@ -108,18 +117,20 @@ final class App: NSObject, NSApplicationDelegate {
             do {
                 let image = try await shoot(screen)
                 guard let picture = Picture(image) else { return }
-                open(picture, on: screen, mouse: mouse)
+                open(picture, on: screen)
             } catch {
                 NSAlert(error: error).runModal()
             }
         }
     }
 
-    private func shoot(_ screen: NSScreen) async throws -> CGImage {
+    /// Takes the screen in its full size, unless `width` asks for a smaller picture.
+    private func shoot(_ screen: NSScreen, width: CGFloat? = nil) async throws -> CGImage {
         let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         let settings = SCScreenshotConfiguration()
-        settings.width = Int(screen.frame.width * screen.backingScaleFactor)
-        settings.height = Int(screen.frame.height * screen.backingScaleFactor)
+        let scale = width.map { $0 / screen.frame.width } ?? screen.backingScaleFactor
+        settings.width = Int(screen.frame.width * scale)
+        settings.height = Int(screen.frame.height * scale)
         settings.showsCursor = false
         // Asking for a rectangle skips listing every open window, which took most of the time.
         let output = try await SCScreenshotManager.captureScreenshot(rect: CGDisplayBounds(number ?? CGMainDisplayID()), configuration: settings)
@@ -140,17 +151,17 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func open(_ picture: Picture, on screen: NSScreen, mouse: CGPoint) {
+    private func open(_ picture: Picture, on screen: NSScreen) {
         let overlay = OverlayWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         overlay.level = .screenSaver
         overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         overlay.animationBehavior = .none
         overlay.setFrame(screen.frame, display: false)
-        show(picture, in: overlay, size: screen.frame.size, mouse: CGPoint(x: mouse.x - screen.frame.minX, y: screen.frame.maxY - mouse.y))
+        show(picture, in: overlay, size: screen.frame.size)
         NSApp.activate()
     }
 
-    private func show(_ picture: Picture, in window: NSWindow, size: CGSize, mouse: CGPoint) {
+    private func show(_ picture: Picture, in window: NSWindow, size: CGSize) {
         let session = Session(picture: picture, size: size)
         let canvas = Canvas(session: session) { [weak self] in self?.finish($0, scale: session.scale) }
         window.isReleasedWhenClosed = false
@@ -159,7 +170,7 @@ final class App: NSObject, NSApplicationDelegate {
         window.makeFirstResponder(canvas)
         self.window = window
         Reader.shared.start()
-        canvas.arrive(at: mouse)
+        canvas.arrive()
     }
 
     private func finish(_ outcome: Canvas.Outcome, scale: CGFloat) {
@@ -216,7 +227,7 @@ final class App: NSObject, NSApplicationDelegate {
         let size = CGSize(width: CGFloat(picture.width) / 2, height: CGFloat(picture.height) / 2)
         let demo = NSWindow(contentRect: CGRect(origin: CGPoint(x: 80, y: 60), size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         demo.title = "Капля demo"
-        show(picture, in: demo, size: size, mouse: CGPoint(x: size.width / 2, y: size.height / 2))
+        show(picture, in: demo, size: size)
         #if TEST_BUILD
         if let canvas = demo.contentView as? Canvas { Autoplay.start(canvas) }
         #endif

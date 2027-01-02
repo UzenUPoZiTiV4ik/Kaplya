@@ -58,6 +58,9 @@ final class Session {
     let picture: Picture
     let scale: CGFloat // picture pixels in one point
     let size: CGSize // points
+    /// Everything decorative is a gradient between these two, so each screenshot has its own colours.
+    @ObservationIgnored private(set) lazy var accents = picture.findAccents()
+    var accent: NSColor { NSColor(packed: accents[0], space: CGColorSpace(name: CGColorSpace.sRGB)!) }
 
     var phase = Phase.aiming
     var frame = CGRect.zero // points, y grows downwards
@@ -83,13 +86,16 @@ final class Session {
     /// What was read from the current selection, so translating doesn't read it again.
     @ObservationIgnored var lines: [RecognizedLine]? {
         didSet {
-            imageText = lines.map { ImageText($0, scale: scale) }
+            originalText = lines.map { ImageText($0, scale: scale) }
             lastTranslation = nil
         }
     }
     // Only the text and boxes for this selection. No model, extra picture or cross-screenshot cache.
     @ObservationIgnored var lastTranslation: (pair: LanguagePair, blocks: [TranslatedBlock])?
-    @ObservationIgnored private(set) var imageText: ImageText?
+    @ObservationIgnored private var originalText: ImageText?
+    @ObservationIgnored private var translatedText: ImageText?
+    /// The words one can select right now: always the ones that are visible on the picture.
+    var imageText: ImageText? { translatedText ?? originalText }
     var imageSelection = "" {
         didSet { if oldValue != imageSelection { justCopied = false } }
     }
@@ -158,12 +164,15 @@ final class Session {
     }
 
     func showTranslation(_ blocks: [TranslatedBlock]) {
-        translated = picture.copy { blocks.forEach(draw) }
+        var lines: [RecognizedLine] = []
+        translated = picture.copy { lines = blocks.flatMap(draw) }
         showsTranslation = translated != nil
+        translatedText = showsTranslation ? ImageText(lines, scale: scale) : nil
     }
 
     func hideTranslation() {
         translated = nil
+        translatedText = nil
         showsTranslation = false
     }
 
@@ -209,8 +218,9 @@ final class Session {
          .foregroundColor: NSColor(packed: color, space: CGColorSpace(name: CGColorSpace.sRGB)!)]
     }
 
-    /// Replaces the original words on the picture with their translation.
-    private func draw(_ block: TranslatedBlock) {
+    /// Replaces the original words on the picture with their translation and tells where the new
+    /// lines are, so they can be selected like the original ones.
+    private func draw(_ block: TranslatedBlock) -> [RecognizedLine] {
         let padding = block.lineHeight * 0.18
         let plate = block.box.insetBy(dx: -padding, dy: -padding)
         let background = picture.edgeColor(of: plate)
@@ -218,20 +228,46 @@ final class Session {
         background.setFill()
         NSBezierPath(roundedRect: plate, xRadius: padding, yRadius: padding).fill()
 
+        // The same layout draws the letters and measures them, so the selection can't miss.
+        let storage = NSTextStorage(string: block.text, attributes: [.foregroundColor: light > 0.55 ? NSColor.black : NSColor.white])
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: plate.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+
         var fontSize = block.lineHeight * 0.82
-        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        var height: CGFloat = 0
         while true {
-            let style: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
-                .foregroundColor: light > 0.55 ? NSColor.black : NSColor.white,
-            ]
-            let string = NSAttributedString(string: block.text, attributes: style)
-            let needed = string.boundingRect(with: CGSize(width: plate.width, height: .greatestFiniteMagnitude), options: options)
-            if needed.height <= plate.height || fontSize < 9 {
-                string.draw(with: CGRect(x: block.box.minX, y: plate.midY - needed.height / 2, width: plate.width, height: needed.height), options: options)
-                return
-            }
+            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: fontSize, weight: .medium), range: NSRange(location: 0, length: storage.length))
+            layout.ensureLayout(for: container)
+            height = layout.usedRect(for: container).height
+            if height <= plate.height || fontSize < 9 { break }
             fontSize *= 0.93
         }
+        let origin = CGPoint(x: block.box.minX, y: plate.midY - height / 2)
+        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: container), at: origin)
+        return lines(of: block.text, in: layout, container).map { $0.offsetBy(dx: origin.x, dy: origin.y) }
+    }
+
+    /// The lines as they were wrapped, each with the places of its words.
+    private func lines(of text: String, in layout: NSLayoutManager, _ container: NSTextContainer) -> [RecognizedLine] {
+        var lines: [RecognizedLine] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, glyphs, _ in
+            guard let wrapped = Range(layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil), in: text) else { return }
+            let visible = text[wrapped].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !visible.isEmpty, let place = text.range(of: visible, range: wrapped) else { return }
+            let start = NSRange(place, in: text).location
+
+            func box(_ range: Range<String.Index>) -> CGRect {
+                var characters = NSRange(range, in: visible)
+                characters.location += start
+                return layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), in: container)
+            }
+            var line = RecognizedLine(text: visible, box: box(visible.startIndex..<visible.endIndex))
+            line.wordBoxes = line.words.map(box)
+            lines.append(line)
+        }
+        return lines
     }
 }

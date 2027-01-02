@@ -44,6 +44,8 @@ final class Reader: @unchecked Sendable {
     private let lock = NSLock()
     private var helper: Helper?
 
+    var isAwake: Bool { lock.withLock { helper?.process.isRunning ?? false } }
+
     /// Starting ahead of time hides the start behind the selecting.
     func start() {
         queue.async { [self] in _ = try? running() }

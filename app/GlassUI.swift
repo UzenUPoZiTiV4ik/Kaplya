@@ -1,19 +1,110 @@
 import SwiftUI
 import Translation
 
+/// Colours shared by all the glass: dark glass without a shade of its own and white pills for the
+/// main action. What is switched on has the tint, and that comes from the screenshot.
+enum Look {
+    static let glass = Color(white: 0.06).opacity(0.52)
+    static let card = Color(white: 0.06).opacity(0.68)
+    static let paper = Color(white: 0.97)
+    static let ink = Color(white: 0.09)
+}
+
 extension View {
-    /// Our own glass: the system glass blurs what is behind, a dark tint and light on the rim go on top.
-    func crystal(_ shape: some InsettableShape, tint: Color = .black.opacity(0.35)) -> some View {
+    /// Our own glass: the system glass blurs what is behind, a dark tint and a thin light rim go on top.
+    func crystal(_ shape: some InsettableShape, tint: Color = Look.glass) -> some View {
         background {
             Color.clear.glassEffect(.regular, in: shape)
             shape.fill(tint)
-            shape.fill(LinearGradient(colors: [.white.opacity(0.13), .clear], startPoint: .top, endPoint: .center))
         }
         .overlay {
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.6), .white.opacity(0.1), .white.opacity(0.32)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-            .allowsHitTesting(false)
+            shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.3), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// The main action is a white pill, everything else is a quiet one.
+struct PillStyle: ButtonStyle {
+    var isMain = false
+    var height: CGFloat = 36
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Pill(configuration: configuration, isMain: isMain, height: height).opacity(isEnabled ? 1 : 0.4)
+    }
+
+    private struct Pill: View {
+        let configuration: Configuration
+        let isMain: Bool
+        let height: CGFloat
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(isMain ? Look.ink : .white)
+                .padding(.horizontal, 16)
+                .frame(height: height)
+                .background(Capsule().fill(fill))
+                .contentShape(.capsule)
+                .scaleEffect(configuration.isPressed ? 0.96 : 1)
+                .onHover { isHovered = $0 }
+                .animation(.smooth(duration: 0.2), value: isHovered)
+                .animation(.smooth(duration: 0.15), value: configuration.isPressed)
+        }
+
+        private var fill: Color {
+            if isMain { return isHovered ? .white : Look.paper }
+            return .white.opacity(isHovered ? 0.22 : 0.13)
+        }
+    }
+}
+
+/// Old letters leave one after another and the new ones roll in behind them.
+struct RollingText: View {
+    let text: String
+
+    var body: some View {
+        // The hidden copy holds the final width, so the button resizes once.
+        Text(text).hidden().overlay {
+            ZStack { Text(text).fixedSize().id(text).transition(RollingLetters()) }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(text)
+        .animation(Dither.isCalm ? nil : .linear(duration: 0.28), value: text)
+    }
+}
+
+private struct RollingLetters: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content.textRenderer(LetterRenderer(shown: phase.isIdentity ? 1 : 0, isLeaving: phase == .didDisappear))
+    }
+}
+
+private struct LetterRenderer: TextRenderer {
+    var shown: Double
+    let isLeaving: Bool
+
+    var animatableData: Double {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        let letters = layout.flatMap { $0 }.flatMap { $0 }
+        let overlap = 0.5 // how much of the time neighbouring letters move together
+        for (index, letter) in letters.enumerated() {
+            let turn = Double(index) / Double(letters.count)
+            let passed = (isLeaving ? 1 - shown : shown) * (1 + overlap)
+            let progress = min(max((passed - turn) / overlap, 0), 1)
+            let visible = isLeaving ? 1 - progress : progress
+            var copy = context
+            copy.opacity = visible
+            copy.translateBy(x: 0, y: (1 - visible) * (isLeaving ? -5 : 6))
+            if visible < 1 { copy.addFilter(.blur(radius: (1 - visible) * 2.5)) }
+            copy.draw(letter)
         }
     }
 }
@@ -32,6 +123,7 @@ struct GlassOverlay: View {
         }
         .frame(width: session.size.width, height: session.size.height, alignment: .topLeading)
         .environment(\.colorScheme, .dark)
+        .tint(Color(nsColor: session.accent))
         .translationTask(downloadRequest) { translation in
             // Shows the system's own download window.
             try? await translation.prepareTranslation()
@@ -61,58 +153,55 @@ private struct SizeBadge: View {
 
     var body: some View {
         let frame = session.frame
-        let isRoomAbove = frame.minY > 58
-        Text("\(Int(frame.width * session.scale)) × \(Int(frame.height * session.scale))")
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+        let isRoomAbove = frame.minY > 66
+        Text(verbatim: "\(Int(frame.width * session.scale)) × \(Int(frame.height * session.scale))")
+            .font(.system(size: 12, weight: .semibold))
             .monospacedDigit()
             .padding(.horizontal, 12)
             .frame(height: 28)
             .crystal(.capsule)
             .fixedSize()
-            .offset(x: max(frame.minX, 8), y: isRoomAbove ? frame.minY - 52 : frame.minY + 12)
+            .offset(x: max(frame.minX, 8), y: isRoomAbove ? frame.minY - 56 : frame.minY + 12)
             .allowsHitTesting(false)
     }
 }
 
+/// One bar: leave on the left, tools in the middle, the main action on the right.
 private struct Toolbar: View {
     let session: Session
-    @State private var isPoured = false
 
-    private static let height: CGFloat = 46
-    private static let halfWidth: CGFloat = 330
+    private static let height: CGFloat = 50
+    private static let inksHeight: CGFloat = 44
+    private static let gap: CGFloat = 8
+    private static let halfWidth: CGFloat = 325
 
     var body: some View {
-        VStack(spacing: isPoured ? 10 : -30) {
-            HStack(spacing: isPoured ? 10 : -34) {
-                tools
-                textTools
-                finish
-            }
+        VStack(spacing: Toolbar.gap) {
+            bar
             if session.tool != nil {
-                inks.transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
+                inks.transition(.opacity.combined(with: .offset(y: -10)))
             }
         }
         .catchesClicks("toolbar", session)
-        .scaleEffect(isPoured ? 1 : 0.35)
-        .opacity(isPoured ? 1 : 0)
         .position(place)
-        .animation(.bouncy(duration: 0.45, extraBounce: 0.08), value: session.tool)
-        .animation(.smooth(duration: 0.3), value: session.frame)
-        .onAppear { withAnimation(.bouncy(duration: 0.6, extraBounce: 0.16)) { isPoured = true } }
+        .animation(.smooth(duration: 0.18), value: session.tool)
+        .animation(.smooth(duration: 0.15), value: session.frame)
     }
 
     /// Under the selection, else above it, else inside it.
     private var place: CGPoint {
         let frame = session.frame
-        let needed: CGFloat = session.tool == nil ? 46 : 102
+        let needed = Toolbar.height + (session.tool == nil ? 0 : Toolbar.gap + Toolbar.inksHeight)
         let x = min(max(frame.midX, Toolbar.halfWidth), max(session.size.width - Toolbar.halfWidth, Toolbar.halfWidth))
-        if frame.maxY + needed + 40 < session.size.height { return CGPoint(x: x, y: frame.maxY + 26 + needed / 2) }
-        if frame.minY - needed - 54 > 0 { return CGPoint(x: x, y: frame.minY - 26 - needed / 2) }
+        if frame.maxY + needed + 40 < session.size.height { return CGPoint(x: x, y: frame.maxY + 28 + needed / 2) }
+        if frame.minY - needed - 54 > 0 { return CGPoint(x: x, y: frame.minY - 28 - needed / 2) }
         return CGPoint(x: x, y: frame.maxY - 24 - needed / 2)
     }
 
-    private var tools: some View {
+    private var bar: some View {
         HStack(spacing: 2) {
+            IconButton(icon: "xmark", hint: "Закрыть Esc", action: session.close)
+            separator
             ForEach(Tool.toolbar) { tool in
                 IconButton(icon: tool.icon, hint: tool.hint, isOn: session.tool == tool) {
                     session.tool = session.tool == tool ? nil : tool
@@ -121,48 +210,40 @@ private struct Toolbar: View {
             IconButton(icon: "arrow.uturn.backward", hint: "Отменить ⌘Z") { session.undo() }
                 .disabled(session.annotations.isEmpty)
                 .opacity(session.annotations.isEmpty ? 0.35 : 1)
-        }
-        .padding(.horizontal, 6)
-        .frame(height: Toolbar.height)
-        .crystal(.capsule)
-    }
-
-    private var textTools: some View {
-        HStack(spacing: 2) {
+            separator
             IconButton(icon: "text.viewfinder", hint: "Показать текст. Можно выделять слова прямо на снимке.", action: session.readText)
             IconButton(icon: "translate", hint: "Перевести текст", isOn: session.showsTranslation, action: session.toggleTranslation)
+            separator
+            IconButton(icon: "arrow.down.to.line", hint: "Сохранить ⌘S", action: session.save)
+            copyButton.padding(.leading, 4)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 7)
         .frame(height: Toolbar.height)
         .crystal(.capsule)
-    }
-
-    private var finish: some View {
-        HStack(spacing: isPoured ? 10 : -30) {
-            let hasText = !session.imageSelection.isEmpty
-            let copied = hasText && session.justCopied
-            let icon = hasText ? "text.quote" : "square.on.square"
-            Button(action: session.copySelectionOrImage) {
-                Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : icon)
-                    .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 16)
-                    .frame(height: Toolbar.height)
-                    .contentShape(.capsule)
+        .overlay {
+            GeometryReader { geometry in
+                Veil(session: session, area: geometry.frame(in: .global), cornerRadius: Toolbar.height / 2)
             }
-            .buttonStyle(.plain)
-            .help(hasText ? "Скопировать выделенный текст ⌘C. Картинка - Enter" : "Скопировать картинку (Enter)")
-            .crystal(.capsule, tint: Color(red: 0.55, green: 0.45, blue: 0.95).opacity(0.85))
-
-            HStack(spacing: 2) {
-                IconButton(icon: "arrow.down.to.line", hint: "Сохранить ⌘S", action: session.save)
-                IconButton(icon: "xmark", hint: "Закрыть Esc", action: session.close)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: Toolbar.height)
-            .crystal(.capsule)
+            .allowsHitTesting(false)
         }
         .fixedSize()
+    }
+
+    private var separator: some View {
+        Capsule().fill(.white.opacity(0.16)).frame(width: 1, height: 20).padding(.horizontal, 5)
+    }
+
+    private var copyButton: some View {
+        let hasText = !session.imageSelection.isEmpty
+        let copied = hasText && session.justCopied
+        return Button(action: session.copySelectionOrImage) {
+            HStack(spacing: 7) {
+                Image(systemName: copied ? "checkmark" : (hasText ? "text.quote" : "square.on.square")).contentTransition(.symbolEffect(.replace))
+                RollingText(text: copied ? "Скопировано" : "Копировать")
+            }
+        }
+        .buttonStyle(PillStyle(isMain: true))
+        .help(hasText ? "Скопировать выделенный текст ⌘C. Картинка - Enter" : "Скопировать картинку (Enter)")
     }
 
     private var inks: some View {
@@ -178,7 +259,7 @@ private struct Toolbar: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .animation(.bouncy, value: isChosen)
+                .animation(.smooth(duration: 0.2), value: isChosen)
             }
             Slider(value: Binding(get: { session.thickness }, set: { session.thickness = $0 }), in: 2...14)
                 .controlSize(.small)
@@ -186,7 +267,7 @@ private struct Toolbar: View {
                 .help("Толщина")
         }
         .padding(.horizontal, 16)
-        .frame(height: Toolbar.height)
+        .frame(height: Toolbar.inksHeight)
         .crystal(.capsule)
     }
 }
@@ -202,65 +283,132 @@ private struct IconButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .medium))
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(.white.opacity(isOn ? 0.32 : (isHovered ? 0.14 : 0))))
-                .scaleEffect(isHovered ? 1.1 : 1)
+                .foregroundStyle(isOn ? Look.ink : .white)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(.white.opacity(isHovered ? 0.14 : 0)))
+                .background(Circle().fill(.tint).opacity(isOn ? 1 : 0))
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .help(hint)
         .accessibilityLabel(hint)
         .onHover { isHovered = $0 }
-        .animation(.bouncy(duration: 0.25), value: isHovered)
+        .animation(.smooth(duration: 0.12), value: isHovered)
+        .animation(.smooth(duration: 0.12), value: isOn)
     }
 }
 
-/// Recognized or translated text with everything one may want to do with it.
+/// Recognized or translated text with everything one may want to do with it. Plain text gets a plain
+/// card. A translation adds a painted header on top, and the rest of the card stays where it was.
 private struct TextCard: View {
     let session: Session
     @State private var isOpen = false
+    @State private var lastText: String?
     @State private var kazakhProgress: Progress?
+    @State private var downloadedPart = 0.0
     @State private var downloadFailed = false
     private static let width: CGFloat = 350
+    private static let header = CGSize(width: width, height: 96)
+    private static let tallest: CGFloat = 490
+    /// The old text leaves before the new one comes, or two languages would lie on top of each other.
+    private static let textSwap = AnyTransition.asymmetric(
+        insertion: .opacity.animation(.smooth(duration: 0.16).delay(0.07)),
+        removal: .opacity.animation(.linear(duration: 0.07)))
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if case .working(let message) = session.panel {
-                Label(message, systemImage: "sparkles")
-                    .symbolEffect(.variableColor.iterative)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-            } else {
-                header
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            VStack(alignment: .leading, spacing: 14) {
+                languages
                 if let role = session.picking { languageList(role) } else { content }
             }
+            .padding(.top, title == nil ? 12 : 2)
+            .padding([.horizontal, .bottom], 16)
+            .geometryGroup() // What appears inside slides down together with the rest, not ahead of it.
         }
-        .padding(16)
         .frame(width: TextCard.width, alignment: .leading)
-        .crystal(.rect(cornerRadius: 26), tint: .black.opacity(0.55))
+        .overlay(alignment: .topTrailing) { closeButton }
+        .clipShape(.rect(cornerRadius: 24))
+        .crystal(.rect(cornerRadius: 24), tint: Look.card)
         .catchesClicks("card", session)
-        .scaleEffect(isOpen ? 1 : 0.3, anchor: isOnRight ? .leading : .trailing)
         .opacity(isOpen ? 1 : 0)
-        .position(place)
-        .animation(.bouncy(duration: 0.4), value: session.panel)
-        .animation(.bouncy(duration: 0.35), value: session.picking)
-        .onAppear { withAnimation(.bouncy(duration: 0.55, extraBounce: 0.1)) { isOpen = true } }
+        .offset(y: isOpen ? 0 : 8)
+        // The top stays in place while the card grows and shrinks, or it would jump both ways.
+        .padding(.leading, corner.x)
+        .padding(.top, corner.y)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(.smooth(duration: 0.25), value: session.panel)
+        .animation(.smooth(duration: 0.25), value: session.isTranslating)
+        .animation(.smooth(duration: 0.2), value: session.picking)
+        .onChange(of: session.panel, initial: true) {
+            if case .shown(let text) = session.panel { lastText = text }
+        }
+        .onAppear { withAnimation(.smooth(duration: 0.13)) { isOpen = true } }
     }
 
-    private var isOnRight: Bool { session.frame.maxX + TextCard.width + 40 < session.size.width }
+    /// Slides open from the top, so the letters never lie over the text below.
+    private var header: some View {
+        ZStack(alignment: .top) {
+            if let title {
+                Painting(title: title, size: TextCard.header) { [session] in
+                    Painting.strip(of: session.picture, accents: session.accents, size: TextCard.header)
+                }
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
+        .frame(width: TextCard.width, height: title == nil ? 0 : TextCard.header.height, alignment: .top)
+        .clipped()
+    }
 
-    private var place: CGPoint {
-        let half = TextCard.width / 2
-        let y = min(max(session.frame.midY, 210), session.size.height - 210)
-        if isOnRight { return CGPoint(x: session.frame.maxX + 26 + half, y: y) }
-        if session.frame.minX - TextCard.width - 40 > 0 { return CGPoint(x: session.frame.minX - 26 - half, y: y) }
-        return CGPoint(x: session.size.width - half - 20, y: y)
+    private var isWorking: Bool {
+        if case .working = session.panel { return true }
+        return false
+    }
+
+    /// Only a translation has a painted header: first it says what Kaplya is busy with, then the languages.
+    private var title: PaintedTitle? {
+        guard session.isTranslating else { return nil }
+        switch session.panel {
+        case .hidden, .failed:
+            return nil
+        case .working(let message):
+            return PaintedTitle(text: message, fill: .waiting)
+        case .needsDownload where kazakhProgress != nil:
+            return PaintedTitle(text: "\(Int(downloadedPart * 100)) %", fill: .part(downloadedPart))
+        case .needsDownload(let pair):
+            return PaintedTitle(text: pair.label, fill: .done)
+        case .shown:
+            return source.map { PaintedTitle(text: TextTools.pair(from: $0, to: session.chosenTarget?.language).label, fill: .done) }
+        }
+    }
+
+    private var closeButton: some View {
+        Button(action: session.closeText) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(.black.opacity(0.35)))
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help("Закрыть карточку")
+        .accessibilityLabel("Закрыть карточку")
+        .padding(14)
+    }
+
+    private var corner: CGPoint {
+        let y = max(min(session.frame.minY, session.size.height - TextCard.tallest - 12), 12)
+        if session.frame.maxX + TextCard.width + 40 < session.size.width { return CGPoint(x: session.frame.maxX + 28, y: y) }
+        if session.frame.minX - TextCard.width - 40 > 0 { return CGPoint(x: session.frame.minX - 28 - TextCard.width, y: y) }
+        return CGPoint(x: session.size.width - TextCard.width - 20, y: y)
     }
 
     // MARK: Languages
 
     private var source: Locale.Language? { session.chosenSource?.language ?? session.detected }
 
-    private var header: some View {
+    private var languages: some View {
         HStack(spacing: 6) {
             languageChip(source.map(ReadableLanguage.name) ?? "Какой язык?", .source)
             if session.isTranslating {
@@ -268,7 +416,6 @@ private struct TextCard: View {
                 languageChip(source.map { ReadableLanguage.name(of: TextTools.pair(from: $0, to: session.chosenTarget?.language).target) } ?? "Русский", .target)
             }
             Spacer(minLength: 0)
-            IconButton(icon: "xmark", hint: "Закрыть карточку", action: session.closeText)
         }
     }
 
@@ -281,7 +428,7 @@ private struct TextCard: View {
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(session.picking == role ? 180 : 0))
                 }
             }
-            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 11)
             .frame(height: 30)
             .background(Capsule().fill(.white.opacity(session.picking == role ? 0.3 : 0.13)))
@@ -336,19 +483,37 @@ private struct TextCard: View {
 
     // MARK: Text and buttons
 
-    @ViewBuilder private var content: some View {
+    /// The text on the card. While it is being translated the original stays, so the card keeps its size.
+    private var visibleText: String? {
         switch session.panel {
-        case .hidden, .working:
-            EmptyView()
         case .shown(let text):
-            CardText(text: text, session: session)
-                .frame(height: min(CardText.height(of: text, width: TextCard.width - 32), 240))
-            HStack(spacing: 8) {
-                wideButton(copyTitle, icon: session.justCopied ? "checkmark" : "doc.on.doc", isMain: true, action: session.copyText)
-                if session.isTranslating {
-                    wideButton("Оригинал", icon: "text.viewfinder", isMain: false, action: session.readText)
-                } else {
-                    wideButton("Перевести", icon: "translate", isMain: false, action: session.translate)
+            return text
+        case .working where session.isTranslating:
+            let original = lastText ?? session.lines.map { Core.join($0, flowing: false) }
+            return original?.isEmpty == true ? nil : original
+        default:
+            return nil
+        }
+    }
+
+    /// Ready and waiting text share one branch: with two, SwiftUI would draw the text twice in between.
+    @ViewBuilder private var content: some View {
+        if let visibleText {
+            textWithButtons(visibleText).transition(TextCard.textSwap)
+        } else {
+            message.transition(TextCard.textSwap)
+        }
+    }
+
+    @ViewBuilder private var message: some View {
+        switch session.panel {
+        case .hidden, .shown:
+            EmptyView()
+        case .working(let message):
+            if !session.isTranslating {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(message).font(.system(size: 13, weight: .medium))
                 }
             }
         case .failed(let message):
@@ -364,23 +529,28 @@ private struct TextCard: View {
         }
     }
 
+    @ViewBuilder private func textWithButtons(_ text: String) -> some View {
+        ZStack(alignment: .topLeading) {
+            CardText(text: text, session: session).id(text).transition(TextCard.textSwap)
+        }
+        .frame(height: min(CardText.height(of: text, width: TextCard.width - 32), 240), alignment: .top)
+        .clipped()
+        .opacity(isWorking ? 0.35 : 1)
+        HStack(spacing: 8) {
+            wideButton(session.isTranslating ? "Оригинал" : "Перевести", icon: session.isTranslating ? "text.viewfinder" : "translate",
+                       action: session.isTranslating ? session.readText : session.translate)
+            wideButton(copyTitle, icon: session.justCopied ? "checkmark" : "square.on.square", isMain: true, action: session.copyText)
+        }
+        .disabled(isWorking)
+    }
+
     @ViewBuilder private var kazakhDownload: some View {
         if let progress = kazakhProgress {
-            ProgressView(progress)
-                .progressViewStyle(.linear)
-                .task {
-                    do {
-                        try await KazakhPack.install(progress: progress)
-                        guard !Task.isCancelled, kazakhProgress === progress else { return }
-                        kazakhProgress = nil
-                        session.choose(source: session.chosenSource) // Re-read with the Kazakh alphabet.
-                    } catch {
-                        guard !Task.isCancelled, kazakhProgress === progress else { return }
-                        downloadFailed = true
-                        kazakhProgress = nil
-                    }
-                }
-            wideButton("Отменить", icon: "xmark", isMain: false) { kazakhProgress = nil }
+            Text("Скачиваю казахский язык…")
+                .font(.system(size: 13, weight: .medium))
+                .task { await install(progress) }
+                .task { await follow(progress) }
+            wideButton("Отменить", icon: "xmark") { kazakhProgress = nil }
         } else {
             Text(downloadFailed
                  ? "Не удалось скачать язык. Проверь интернет и свободное место на Mac."
@@ -389,10 +559,30 @@ private struct TextCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             wideButton(downloadFailed ? "Попробовать снова" : "Скачать язык · 217 МБ", icon: "arrow.down.circle", isMain: true) {
                 downloadFailed = false
-                let progress = Progress(totalUnitCount: KazakhPack.size)
-                progress.localizedDescription = "Скачиваю казахский язык…"
-                kazakhProgress = progress
+                downloadedPart = 0
+                kazakhProgress = Progress(totalUnitCount: KazakhPack.size)
             }
+        }
+    }
+
+    private func install(_ progress: Progress) async {
+        do {
+            try await KazakhPack.install(progress: progress)
+            guard !Task.isCancelled, kazakhProgress === progress else { return }
+            kazakhProgress = nil
+            session.choose(source: session.chosenSource) // Re-read with the Kazakh alphabet.
+        } catch {
+            guard !Task.isCancelled, kazakhProgress === progress else { return }
+            downloadFailed = true
+            kazakhProgress = nil
+        }
+    }
+
+    /// The painted number is the progress bar.
+    private func follow(_ progress: Progress) async {
+        while !Task.isCancelled {
+            downloadedPart = progress.fractionCompleted
+            try? await Task.sleep(for: .milliseconds(150))
         }
     }
 
@@ -401,17 +591,15 @@ private struct TextCard: View {
         return session.selectedText.isEmpty ? "Копировать" : "Выделенное"
     }
 
-    private func wideButton(_ title: String, icon: String, isMain: Bool, action: @escaping () -> Void) -> some View {
+    private func wideButton(_ title: String, icon: String, isMain: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .contentTransition(.symbolEffect(.replace))
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 38)
-                .background(Capsule().fill(isMain ? Color(red: 0.55, green: 0.45, blue: 0.95).opacity(0.85) : .white.opacity(0.14)))
-                .contentShape(.capsule)
+            HStack(spacing: 7) {
+                Image(systemName: icon).contentTransition(.symbolEffect(.replace))
+                RollingText(text: title)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PillStyle(isMain: isMain, height: 38))
     }
 }
 
@@ -452,7 +640,7 @@ private struct CardText: NSViewRepresentable {
         view.textContainer?.widthTracksTextView = true
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
-        view.selectedTextAttributes = [.backgroundColor: NSColor(red: 0.55, green: 0.45, blue: 0.95, alpha: 0.7)]
+        view.selectedTextAttributes = [.backgroundColor: session.accent.withAlphaComponent(0.45)]
         view.delegate = context.coordinator
         view.onEscape = session.close
         let scroll = NSScrollView()

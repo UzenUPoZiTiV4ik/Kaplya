@@ -15,7 +15,6 @@ private final class GlassHost: NSHostingView<GlassOverlay> {
 @MainActor
 final class Canvas: NSView, NSTextFieldDelegate {
     let session: Session
-    private let bloom: Bloom
     private let finish: (Outcome) -> Void
 
     enum Outcome {
@@ -25,7 +24,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private let dim = CAShapeLayer()
-    private let petalFrame = PetalFrame()
+    private let effects = CALayer()
+    private let trail: Trail
+    private let petalFrame: PetalFrame
+    private var arrival: Dissolve?
+    private var cover: Dissolve?
     private let committed = CALayer()
     private let live = CALayer()
     private let highlight = CAShapeLayer()
@@ -39,6 +42,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     private var textField: NSTextField?
     private var textTask: Task<Void, Never>?
     private var reading: (area: CGRect, language: ReadableLanguage?, task: Task<[RecognizedLine], Error>)?
+    private var hasLeft = false
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -47,22 +51,25 @@ final class Canvas: NSView, NSTextFieldDelegate {
     init(session: Session, finish: @escaping (Outcome) -> Void) {
         self.session = session
         self.finish = finish
-        bloom = Bloom(session: session)
+        trail = Trail(session: session)
+        petalFrame = PetalFrame(accents: session.accents)
         super.init(frame: CGRect(origin: .zero, size: session.size))
         wantsLayer = true
         layer!.contents = session.picture.surface
         layer!.contentsGravity = .resize
 
         dim.fillRule = .evenOdd
-        dim.fillColor = NSColor.black.withAlphaComponent(0.38).cgColor
+        dim.fillColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        dim.isHidden = true
         highlight.fillColor = NSColor.selectedTextBackgroundColor.withAlphaComponent(0.52).cgColor
         highlight.strokeColor = NSColor.controlAccentColor.withAlphaComponent(0.5).cgColor
         highlight.lineWidth = 0.6
-        for part in [committed, live, highlight, dim, bloom.layer, petalFrame.layer] {
+        for part in [committed, live, highlight, dim, effects, petalFrame.layer] {
             part.frame = bounds
-            part.actions = ["contents": NSNull(), "path": NSNull(), "position": NSNull(), "bounds": NSNull()]
+            part.actions = ["contents": NSNull(), "path": NSNull(), "position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
             layer!.addSublayer(part)
         }
+        layer!.insertSublayer(trail.layer, above: effects)
 
         let glass = GlassHost(rootView: GlassOverlay(session: session))
         glass.frame = bounds
@@ -89,13 +96,31 @@ final class Canvas: NSView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func arrive(at point: CGPoint) {
+    /// The screen falls apart into its own pixels and comes back from top to bottom. It stays as
+    /// bright as it was, and nobody has to wait for the end.
+    func arrive() {
+        guard !Dither.isCalm else { return }
+        let grid = session.grid(over: bounds, dot: 6)
+        let wave = Dissolve(grid, band: Double(grid.rows) * 0.3, hill: Double(grid.rows) * 0.1, grown: 1, seed: .random(in: 1...900))
+        effects.addSublayer(wave.layer)
+        arrival = wave
+        wave.melt(in: 0.4) { [weak self] in self?.endArrival() }
+    }
+
+    private func endArrival() {
+        arrival?.layer.removeFromSuperlayer()
+        arrival = nil
+    }
+
+    /// Only a frame needs darkness around it.
+    private func showDim() {
+        guard dim.isHidden else { return }
+        dim.isHidden = false
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 1
-        fade.duration = 0.3
-        dim.add(fade, forKey: "arrive")
-        bloom.wave(in: bounds, from: point, cell: 46, share: 0.62, spread: 0.42, seed: 1)
+        fade.duration = 0.12
+        dim.add(fade, forKey: "appear")
     }
 
     // MARK: Mouse
@@ -117,7 +142,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if session.phase == .ready { updateCursor(at: point, flags: event.modifierFlags) }
-        else { bloom.trail(to: point) }
+        else if session.phase == .aiming, !Dither.isCalm { trail.follow(point) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -147,6 +172,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private func beginSelection() {
+        endArrival()
+        trail.hide()
+        showDim()
         forgetSelectionText()
         session.annotations = []
         session.undone = []
@@ -183,6 +211,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        // A double click copies and leaves on its second press. Its release must not start another
+        // read: the reader has already been stopped, and nobody would stop the new one.
+        guard !hasLeft else { return }
         mayReselect = false
         if textDrag != nil {
             textDrag = nil
@@ -216,12 +247,12 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if session.phase == .aiming { petalFrame.hide() } else { petalFrame.follow(session.frame) }
     }
 
-    // MARK: Select recognized text on the original image
+    // MARK: Select recognized or translated text on the picture
 
     private func textRow(at point: CGPoint, flags: NSEvent.ModifierFlags) -> Int? {
         // Leave the actual frame edge to resizing. Option always grabs the frame.
         guard !flags.contains(.option), session.frame.insetBy(dx: 3, dy: 3).contains(point),
-              !session.showsTranslation, let text = session.imageText else { return nil }
+              let text = session.imageText else { return nil }
         switch session.panel {
         case .hidden, .shown: return text.row(at: point)
         default: return nil
@@ -248,8 +279,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private func selectAllText() {
-        guard session.phase == .ready, session.tool == nil, !session.showsTranslation,
-              session.panel == .hidden, let text = session.imageText else { return }
+        guard session.phase == .ready, session.tool == nil, session.panel == .hidden,
+              let text = session.imageText else { return }
         showSelection(text.all())
     }
 
@@ -369,7 +400,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         clearImageSelection()
         textTask?.cancel()
         textTask = nil
-        bloom.reveal(spread: 0.15)
+        uncover(in: 0.2)
         session.panel = .hidden
         session.justCopied = false
         session.selectedText = ""
@@ -431,7 +462,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
     /// Reads the text as soon as the frame is set, so the card can open without waiting.
     private func readAhead() {
         let area = session.frame
-        guard session.lines == nil else { return }
+        guard !hasLeft, session.lines == nil else { return }
         Task { [weak self] in _ = try? await self?.readLines(in: area) }
     }
 
@@ -474,16 +505,17 @@ final class Canvas: NSView, NSTextFieldDelegate {
                     let plan = try Core.translationPlan(lines, pair: pair)
                     let inverse = CGAffineTransform(scaleX: 1 / session.scale, y: 1 / session.scale)
                     let covers = plan.regions.map {
-                        $0.box.applying(inverse).insetBy(dx: -5, dy: -5).intersection(area)
+                        $0.box.applying(inverse).insetBy(dx: -9, dy: -9).intersection(area) // the crumbling edge must not uncover letters
                     }
-                    bloom.hide(covers, from: area.origin, cell: 13, share: 1, quick: true)
+                    cover(covers, in: area)
                     blocks = try await TextTools.translate(plan)
+                    await cover?.close()
                     try Task.checkCancellation()
                     session.lastTranslation = (pair, blocks)
                 }
                 session.showTranslation(blocks)
                 repaint()
-                bloom.reveal(spread: 0.12)
+                uncover(in: 0.35)
                 session.panel = .shown(blocks.map(\.text).joined(separator: "\n"))
             } catch {
                 self?.fail(error)
@@ -491,9 +523,28 @@ final class Canvas: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// Hides the words under running colours of the screen while the translation is on its way.
+    private func cover(_ places: [CGRect], in area: CGRect) {
+        guard !Dither.isCalm, !places.isEmpty else { return }
+        let grid = session.grid(over: area, paint: .bright)
+        let length = Double(grid.rows)
+        let wave = Dissolve(grid, band: min(length * 0.35, 30), hill: min(length * 0.12, 9), places: places)
+        effects.addSublayer(wave.layer)
+        cover = wave
+        wave.isFlowing = true
+        wave.grow(in: 0.18)
+    }
+
+    private func uncover(in duration: Double) {
+        guard let wave = cover else { return }
+        cover = nil
+        // The wave keeps itself alive until its last dot is gone.
+        wave.melt(in: duration) { wave.layer.removeFromSuperlayer() }
+    }
+
     private func fail(_ error: Error) {
         guard !(error is CancellationError), !Task.isCancelled else { return }
-        bloom.reveal()
+        uncover(in: 0.25)
         if case TextToolError.needsDownload(let pair) = error {
             // The system's download window has to appear above ours.
             if !pair.usesKazakhPack { window?.level = .normal }
@@ -512,6 +563,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
 
     private func leave(_ outcome: Outcome) {
+        guard !hasLeft else { return }
+        hasLeft = true
         textTask?.cancel()
         reading?.task.cancel()
         finish(outcome)

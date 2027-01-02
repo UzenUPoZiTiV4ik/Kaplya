@@ -7,7 +7,8 @@ final class ShortcutPanel: NSPanel {
     private let draft: ShortcutDraft
     private let save: (Shortcut) -> Bool
 
-    init(hotKey: CaptureHotKey, save: @escaping (Shortcut) -> Bool) {
+    /// `backdrop` is a small picture of the screen for the painted header. Without it there are only letters.
+    init(hotKey: CaptureHotKey, backdrop: Picture? = nil, save: @escaping (Shortcut) -> Bool) {
         draft = ShortcutDraft(hotKey)
         self.save = save
         super.init(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -16,9 +17,16 @@ final class ShortcutPanel: NSPanel {
         titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
         isMovableByWindowBackground = true
-        let editor = ShortcutEditor(draft: draft, submit: { [weak self] in self?.submit() }, cancel: { [weak self] in self?.close() })
+        appearance = NSAppearance(named: .darkAqua)
+        let editor = ShortcutEditor(draft: draft, backdrop: backdrop, submit: { [weak self] in self?.submit() }, cancel: { [weak self] in self?.close() })
         let host = NSHostingView(rootView: editor)
-        contentView = host
+        let glass = NSVisualEffectView(frame: CGRect(origin: .zero, size: host.fittingSize))
+        glass.material = .hudWindow
+        glass.state = .active
+        host.frame = glass.bounds
+        host.autoresizingMask = [.width, .height]
+        glass.addSubview(host)
+        contentView = glass
         setContentSize(host.fittingSize)
         center()
     }
@@ -83,49 +91,49 @@ private final class ShortcutDraft {
 
 private struct ShortcutEditor: View {
     let draft: ShortcutDraft
+    let backdrop: Picture?
     let submit: () -> Void
     let cancel: () -> Void
 
+    private static let header = CGSize(width: 406, height: 176)
+
     var body: some View {
-        VStack(spacing: 14) {
-            Label("Снимок экрана", systemImage: "camera.viewfinder")
-                .font(.system(size: 19, weight: .bold, design: .rounded))
-            Text("Нажми новое сочетание клавиш")
-                .foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                let keys = draft.held.isEmpty ? draft.choice.keys : draft.held + ["…"]
-                ForEach(keys, id: \.self) { key in
-                    Text(key)
-                        .font(.system(size: 23, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 12)
-                        .frame(minWidth: 48, minHeight: 46)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 13))
+        VStack(spacing: 0) {
+            Painting(title: title, size: ShortcutEditor.header, fontSize: 62) {
+                backdrop.map { Painting.strip(of: $0, accents: $0.findAccents(), size: ShortcutEditor.header) }
+            }
+            VStack(spacing: 6) {
+                Text("Нажми новое сочетание клавиш").font(.system(size: 15, weight: .semibold))
+                Group {
+                    if let error = draft.error { Text(error).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }
+                    else { Text("Например, ⇧⌘E. Esc отменяет изменения.").foregroundStyle(.secondary) }
                 }
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .frame(height: 34, alignment: .top)
             }
-            .padding(.vertical, 4)
-            Group {
-                if let error = draft.error { Text(error).foregroundStyle(.red) }
-                else { Text("Например, ⇧⌘E. Esc отменяет изменения.").foregroundStyle(.secondary) }
-            }
-            .font(.callout)
-            .multilineTextAlignment(.center)
-            .frame(height: 34)
-            Divider()
-            HStack {
+            .padding(.horizontal, 20)
+            HStack(spacing: 8) {
                 Button("Вернуть ⌘E") {
                     draft.choice = .standard
                     draft.error = nil
                 }
+                .buttonStyle(PillStyle())
                 Spacer()
-                Button("Отмена", action: cancel)
-                Button("Сохранить", action: submit)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.44, green: 0.33, blue: 0.78))
-                    .disabled(!draft.canSave)
+                Button("Отмена", action: cancel).buttonStyle(PillStyle())
+                Button("Сохранить", action: submit).buttonStyle(PillStyle(isMain: true)).disabled(!draft.canSave)
             }
+            .padding(18)
         }
-        .padding(22)
-        .padding(.top, 8)
-        .frame(width: 406)
+        .frame(width: ShortcutEditor.header.width)
+        .background(Look.glass)
+        .environment(\.colorScheme, .dark)
+        .ignoresSafeArea()
+    }
+
+    /// Held keys twinkle until the whole shortcut is there.
+    private var title: PaintedTitle {
+        if draft.held.isEmpty { return PaintedTitle(text: draft.choice.label, fill: .done) }
+        return PaintedTitle(text: draft.held.joined() + "…", fill: .waiting)
     }
 }

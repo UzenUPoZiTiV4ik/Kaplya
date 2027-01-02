@@ -1,6 +1,11 @@
 import AppKit
 import Carbon.HIToolbox
 
+// This test links the app without main.swift. Never touch the real clipboard.
+enum Clipboard {
+    static func write(_ value: String) {}
+}
+
 /// Uses an isolated preference domain. Never touches the installed app's shortcut.
 @main
 struct ShortcutTests {

@@ -1,48 +1,50 @@
 import AppKit
 import SwiftUI
 
-/// A miniature of what was just copied: it gathers from tiles of its own colours, then comes into focus.
+/// A miniature of what was just copied. At first it is only dots, then the picture shows through them.
 private final class MiniatureView: NSView {
-    private let picture = CALayer()
-    private let bloom: Bloom?
+    private var veil: Dissolve?
     private let size: CGSize
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { size }
 
-    init(image: CGImage, size: CGSize) {
+    /// `picture` is already as small as the miniature, so the big one can leave memory at once.
+    init(picture: Picture, size: CGSize) {
         self.size = size
-        bloom = Picture(image).map { Bloom(session: Session(picture: $0, size: size)) }
         super.init(frame: CGRect(origin: .zero, size: size))
         wantsLayer = true
         layer!.cornerRadius = 12
+        layer!.cornerCurve = .continuous
         layer!.masksToBounds = true
-        picture.frame = bounds
-        picture.contents = image
-        layer!.addSublayer(picture)
-        if let bloom { layer!.addSublayer(bloom.layer) }
+        let miniature = CALayer()
+        miniature.frame = bounds
+        miniature.contents = picture.surface
+        layer!.addSublayer(miniature)
+
+        guard !Dither.isCalm else { return }
+        let grid = picture.grid(over: bounds, scale: CGFloat(picture.width) / size.width, dot: Dither.dot, accents: picture.findAccents())
+        let veil = Dissolve(grid, band: Double(grid.rows) * 0.6, hill: Double(grid.rows) * 0.18, grown: 1)
+        layer!.addSublayer(veil.layer)
+        self.veil = veil
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func play() {
-        guard let bloom, !Bloom.isCalm else { return }
-        bloom.hide([bounds], from: CGPoint(x: bounds.midX, y: bounds.midY), cell: 11, share: 1)
-        let appear = CABasicAnimation(keyPath: "opacity")
-        appear.fromValue = 0
-        appear.toValue = 0
-        appear.duration = 0.6 // hidden until the tiles have closed
-        picture.add(appear, forKey: "appear")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { bloom.reveal(spread: 0.4) }
+        veil?.melt(in: 0.45, delay: 0.08) { [weak self] in
+            self?.veil?.layer.removeFromSuperlayer()
+            self?.veil = nil
+        }
     }
 }
 
 private struct Miniature: NSViewRepresentable {
-    let image: CGImage
+    let picture: Picture
     let size: CGSize
 
     func makeNSView(context: Context) -> MiniatureView {
-        let view = MiniatureView(image: image, size: size)
+        let view = MiniatureView(picture: picture, size: size)
         view.play()
         return view
     }
@@ -52,28 +54,33 @@ private struct Miniature: NSViewRepresentable {
 
 private struct ToastCard: View {
     let message: String
-    let image: CGImage
+    let pixels: String
+    let picture: Picture
     let size: CGSize
-    @State private var isOpen = false
-    @State private var isLeaving = false
+    @State private var isShown = false
 
     var body: some View {
         VStack(spacing: 9) {
-            Miniature(image: image, size: size).fixedSize()
-            Text(message).font(.system(size: 12, weight: .semibold, design: .rounded)).padding(.bottom, 2)
+            Miniature(picture: picture, size: size).fixedSize()
+            HStack(spacing: 5) {
+                Text(message).fontWeight(.semibold)
+                Text(verbatim: pixels).foregroundStyle(.white.opacity(0.55)).monospacedDigit()
+            }
+            .font(.system(size: 12))
+            .padding(.bottom, 2)
         }
         .padding(10)
         .frame(minWidth: 120)
         .crystal(.rect(cornerRadius: 22))
-        .scaleEffect(isOpen && !isLeaving ? 1 : 0.7, anchor: .bottom)
-        .opacity(isOpen && !isLeaving ? 1 : 0)
-        .offset(y: isOpen && !isLeaving ? 0 : 24)
-        .padding(.bottom, 30) // room to fly in and out without being cut off
+        .opacity(isShown ? 1 : 0)
+        .offset(y: isShown ? 0 : 14)
+        .padding(.bottom, 30) // room to come and go without being cut off
         .frame(width: Toast.windowSize.width, height: Toast.windowSize.height, alignment: .bottom)
-        .onAppear { withAnimation(.bouncy(duration: 0.45, extraBounce: 0.1)) { isOpen = true } }
+        .environment(\.colorScheme, .dark)
+        .onAppear { withAnimation(.smooth(duration: 0.15)) { isShown = true } }
         .task {
             try? await Task.sleep(for: .seconds(2))
-            withAnimation(.smooth(duration: 0.35)) { isLeaving = true }
+            withAnimation(.smooth(duration: 0.2)) { isShown = false }
         }
     }
 }
@@ -91,6 +98,7 @@ enum Toast {
         let full = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let factor = min(1, 170 / full.width, 110 / full.height)
         let size = CGSize(width: max(full.width * factor, 1), height: max(full.height * factor, 1))
+        guard let picture = Picture(image, size: CGSize(width: size.width * scale, height: size.height * scale)) else { return }
 
         let panel = NSPanel(contentRect: CGRect(x: area.midX - windowSize.width / 2, y: area.minY, width: windowSize.width, height: windowSize.height),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -101,10 +109,10 @@ enum Toast {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: ToastCard(message: message, image: image, size: size))
+        panel.contentView = NSHostingView(rootView: ToastCard(message: message, pixels: "\(image.width) × \(image.height)", picture: picture, size: size))
         panel.orderFrontRegardless()
         window = panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
             guard window === panel else { return }
             panel.orderOut(nil)
             window = nil

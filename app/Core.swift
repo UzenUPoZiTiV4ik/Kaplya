@@ -2,7 +2,6 @@ import AppKit
 import IOSurface
 
 typealias Shape = kaplya_Shape
-typealias Tile = kaplya_Tile
 typealias TextLine = kaplya_TextLine
 
 /// Pixels that can be drawn into and then shown without copying them: `CGContext.makeImage` would
@@ -99,10 +98,13 @@ final class Picture: @unchecked Sendable {
         return Picture(copy)
     }
 
-    convenience init?(_ source: CGImage) {
+    /// `size` makes a smaller copy, when the whole picture isn't needed.
+    convenience init?(_ source: CGImage, size: CGSize? = nil) {
         let space = source.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let buffer = PixelBuffer(width: source.width, height: source.height, colorSpace: space, isShared: true) else { return nil }
-        buffer.context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        let width = size.map { Int(ceil($0.width)) } ?? source.width, height = size.map { Int(ceil($0.height)) } ?? source.height
+        guard let buffer = PixelBuffer(width: width, height: height, colorSpace: space, isShared: true) else { return nil }
+        buffer.context.interpolationQuality = .high
+        buffer.context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         self.init(buffer)
     }
 
@@ -139,17 +141,8 @@ final class Picture: @unchecked Sendable {
         return painted == 1 ? output : nil
     }
 
-    func tiles(in area: CGRect, cell: Int, origin: CGPoint, seed: UInt32) -> [Tile] {
-        let area = clip(area)
-        guard !area.isEmpty else { return [] }
-        let capacity = (Int(area.width) / cell + 2) * (Int(area.height) / cell + 2)
-        var tiles = [Tile](repeating: Tile(), count: capacity)
-        let count = kaplya_tiles(
-            bytes, byteCount, UInt32(width), UInt32(height), UInt32(stride),
-            UInt32(area.minX), UInt32(area.minY), UInt32(area.width), UInt32(area.height),
-            UInt32(cell), Float(origin.x), Float(origin.y), seed, &tiles, capacity)
-        return Array(tiles.prefix(Int(count)))
-    }
+    /// Lends the raw pixels to Blood for the length of one call.
+    func withPixels<Result>(_ body: (UnsafePointer<UInt8>, Int) -> Result) -> Result { body(bytes, byteCount) }
 
     func edgeColor(of area: CGRect) -> NSColor {
         let area = clip(area)
@@ -168,14 +161,6 @@ extension NSColor {
 }
 
 enum Core {
-    /// The petals around a selection, relative to its top left corner, in points.
-    static func frameTiles(around size: CGSize, cell: CGFloat) -> [Tile] {
-        let capacity = (Int((size.width + size.height) / cell) * 2 + 8) * 3
-        var tiles = [Tile](repeating: Tile(), count: capacity)
-        let count = kaplya_frame_tiles(Float(size.width), Float(size.height), Float(cell), &tiles, capacity)
-        return Array(tiles.prefix(Int(count)))
-    }
-
     static func area(of shape: Shape, points: [Float]) -> CGRect {
         var edges = [Float](repeating: 0, count: 4)
         guard kaplya_shape_area([shape], 1, 0, points, points.count, &edges, 4) == 1 else { return .zero }
@@ -240,7 +225,7 @@ enum Core {
     }
 }
 
-private extension kaplya_Frame {
+extension kaplya_Frame {
     init(_ rect: CGRect) {
         self.init(x: Float(rect.minX), y: Float(rect.minY), width: Float(rect.width), height: Float(rect.height))
     }

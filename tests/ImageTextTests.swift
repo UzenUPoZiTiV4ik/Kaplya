@@ -50,7 +50,31 @@ struct ImageTextTests {
         print("OK: Kazakh detection, source picker, translation route and pack state")
     }
 
+    /// The second press of a double click copies and closes. Its release must not wake the reader
+    /// again: it would stay in memory until the next screenshot.
+    @MainActor static func testDoubleClick(_ picture: Picture) async throws {
+        let session = Session(picture: picture, size: CGSize(width: 800, height: 500))
+        var copies = 0
+        let canvas = Canvas(session: session) { if case .copied = $0 { copies += 1 } }
+        let window = NSWindow(contentRect: canvas.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = canvas
+        session.frame = CGRect(x: 50, y: 50, width: 600, height: 315)
+        session.phase = .ready
+        func event(_ kind: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: canvas.convert(CGPoint(x: 300, y: 200), to: nil), modifierFlags: [],
+                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                               eventNumber: 0, clickCount: 2, pressure: 1)!
+        }
+        canvas.mouseDown(with: event(.leftMouseDown))
+        canvas.mouseUp(with: event(.leftMouseUp))
+        try await Task.sleep(for: .milliseconds(300))
+        precondition(copies == 1 && !Reader.shared.isAwake, "a closed screenshot must not start reading")
+        print("OK: double click copies once and leaves no reader behind")
+    }
+
     @MainActor static func main() async throws {
+        // The app starts itself as the reader. Here that would run the tests again.
+        if CommandLine.arguments.contains("--reader") { return try await Task.sleep(for: .seconds(2)) }
         _ = NSApplication.shared
         try await testKazakh()
         let mixed = RecognizedLine(text: "Swift世界 👋🏾 café", box: CGRect(x: 0, y: 0, width: 180, height: 20))
@@ -64,6 +88,7 @@ struct ImageTextTests {
         buffer.context.setFillColor(.white)
         buffer.context.fill(area)
         let picture = Picture(buffer.finish()!)!
+        try await testDoubleClick(picture)
         let session = Session(picture: picture, size: CGSize(width: 800, height: 500))
         var imageCopies = 0
         let canvas = Canvas(session: session) { if case .copied = $0 { imageCopies += 1 } }
@@ -138,6 +163,24 @@ struct ImageTextTests {
         press(0)
         press(8)
         precondition(Clipboard.text == "Привет мир\nКапля")
+
+        // A translation is selected by its own words, and stays on the picture meanwhile.
+        session.showTranslation([TranslatedBlock(text: "Hello wonderful world", box: CGRect(x: 200, y: 200, width: 320, height: 100), lineHeight: 50)])
+        session.clearImageSelection()
+        gesture(CGPoint(x: 110, y: 112), clicks: 2)
+        precondition(session.imageSelection == "Hello", "\(session.imageSelection)")
+        gesture(CGPoint(x: 102, y: 112), to: CGPoint(x: 250, y: 138))
+        press(8)
+        precondition(Clipboard.text.hasPrefix("Hello") && Clipboard.text.hasSuffix("world"), Clipboard.text)
+        press(0)
+        press(8)
+        precondition(Clipboard.text.split(whereSeparator: \.isWhitespace) == ["Hello", "wonderful", "world"])
+        precondition(session.showsTranslation && session.frame == frame && imageCopies == 0)
+        session.clearImageSelection()
+        session.hideTranslation()
+        gesture(word, clicks: 2)
+        precondition(session.imageSelection == "мир")
+
         session.tool = .arrow
         precondition(session.imageSelection.isEmpty)
         gesture(word, to: CGPoint(x: 310, y: 150))
@@ -150,6 +193,6 @@ struct ImageTextTests {
         precondition(imageCopies == 1)
         gesture(word, to: CGPoint(x: 252, y: 110), flags: .option)
         precondition(session.frame.minX == frame.minX + 10 && session.imageText == nil)
-        print("OK: Retina, word, line, forward/backward drag, copy, select all, drawing, image copy, Option-drag")
+        print("OK: Retina, word, line, forward/backward drag, copy, select all, translated words, drawing, image copy, Option-drag")
     }
 }

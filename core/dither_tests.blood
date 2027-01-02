@@ -1,0 +1,236 @@
+namespace kaplya
+
+priv fn wave(grow: f32, melt: f32) -> Wave {
+    Wave { grow, melt, band: 8.0, hill: 3.0, seed: 5, paint: PAINT_SCREEN, flow: 0.0 }
+}
+
+priv const WHOLE: Frame = Frame { x: 0.0, y: 0.0, width: 40.0, height: 30.0 }
+
+priv fn visible(dots: [u32]) -> u64 {
+    let count: u64 = 0
+    for i in 0..dots.len() { if dots[i] >> 24 > 0 { count += 1 } }
+    count
+}
+
+/// A picture filled with one 0xRRGGBB colour.
+priv fn page(width: u64, height: u64, color: u32) -> Vec<u8> {
+    let base: Vec<u8> = Vec.filled(width * height * 4, 255)
+    for i in 0..width * height {
+        base[i * 4] = (color & 255).to_u8()
+        base[i * 4 + 1] = (color >> 8 & 255).to_u8()
+        base[i * 4 + 2] = (color >> 16 & 255).to_u8()
+    }
+    base
+}
+
+test "more coverage only adds dots" {
+    for row in 0..8u32 {
+        for column in 0..8u32 {
+            assert !is_lit(column, row, 0.0) && is_lit(column, row, 1.0)
+            let was_lit = false
+            for step in 0..33u32 {
+                let lit = is_lit(column, row, step.to_f32() / 32.0)
+                assert lit || !was_lit
+                was_lit = lit
+            }
+        }
+    }
+}
+
+test "a wave starts empty, covers everything and leaves nothing behind" {
+    let base = page(40, 30, 0x808080)
+    let colors: Vec<u32> = Vec.filled(1200, 0)
+    let out: Vec<u32> = Vec.filled(1200, 7)
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, [], wave(0.0, 0.0), mut colors, mut out) == 1
+    assert visible(out) == 0 && visible(colors) == 0
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, [], wave(0.5, 0.0), mut colors, mut out) == 1
+    assert visible(out) > 300 && visible(out) < 900
+    // Only the dots that were seen have taken their colour from the picture.
+    assert visible(colors) == visible(out)
+    assert out[0] >> 24 == 255 && out[29 * 40 + 20] == 0
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, [], wave(1.0, 0.0), mut colors, mut out) == 1
+    assert visible(out) == 1200
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, [], wave(1.0, 1.0), mut colors, mut out) == 1
+    assert visible(out) == 0
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 31, [], wave(1.0, 0.0), mut colors, mut out) == 0
+    assert scatter(base, 40, 30, 159, WHOLE, 40, 30, [], wave(1.0, 0.0), mut colors, mut out) == 0
+}
+
+test "dots have the colours of the screen" {
+    let base = page(40, 30, 0x20A040)
+    let colors: Vec<u32> = Vec.filled(1200, 0)
+    let out: Vec<u32> = Vec.filled(1200, 0)
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, [], wave(1.0, 0.0), mut colors, mut out) == 1
+    for i in 0..1200u64 {
+        let green = out[i] >> 8 & 255
+        assert green > 120 && green < 190 && green > (out[i] >> 16 & 255) * 2 && green > (out[i] & 255) * 2
+    }
+}
+
+test "the thin edge of a wave can be seen on an empty page" {
+    let base = page(40, 30, 0xFFFFFF)
+    let grey: [u32; 1] = [0xCCCCCCFF; 1]
+    let colors: Vec<u32> = Vec.filled(1200, 0)
+    let out: Vec<u32> = Vec.filled(1200, 0)
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, grey, wave(0.5, 0.0), mut colors, mut out) == 1
+    assert out[0] == 0xFFFFFFFF // the solid part is the screen itself
+    let darker: u64 = 0
+    for i in 0..1200u64 { if out[i] != 0 && out[i] & 255 < 245 { darker += 1 } }
+    assert darker > 60
+}
+
+test "cells outside the picture or outside the kept places stay transparent" {
+    let base = page(20, 20, 0x5A5A5A)
+    let colors: Vec<u32> = Vec.filled(16, 0)
+    let out: Vec<u32> = Vec.filled(16, 7)
+    assert scatter(base, 20, 20, 80, Frame { x: -10.0, y: 0.0, width: 40.0, height: 20.0 }, 4, 4, [], wave(1.0, 0.0), mut colors, mut out) == 1
+    assert out[0] == 0 && out[1] >> 24 == 255 && out[2] >> 24 == 255 && out[3] == 0
+    assert keep_places([Frame { x: 1.2, y: -3.0, width: 1.0, height: 4.0 }], 4, 4, mut colors) == 1
+    assert scatter(base, 20, 20, 80, Frame { x: 0.0, y: 0.0, width: 20.0, height: 20.0 }, 4, 4, [], wave(1.0, 0.0), mut colors, mut out) == 1
+    assert visible(out) <= 2 && out[0] == 0 && out[3] == 0 && out[5] == 0
+}
+
+test "the deep gradient carries white letters and has only colours of the screen" {
+    let base = page(40, 30, 0xFFFFFF)
+    let colors: Vec<u32> = Vec.filled(1200, 0)
+    let out: Vec<u32> = Vec.filled(1200, 0)
+    let still: Vec<u32> = Vec.filled(1200, 0)
+    let grey: [u32; 1] = [0xCCCCCCFF; 1]
+    let deep = Wave { paint: PAINT_DEEP, ..wave(1.0, 0.0) }
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, grey, deep, mut colors, mut out) == 1
+    for i in 0..1200u64 {
+        let red = out[i] >> 16 & 255
+        assert red > 15 && red < 110 && red == (out[i] >> 8 & 255) && red == (out[i] & 255)
+    }
+    // It runs while there is something to wait for.
+    assert scatter(base, 40, 30, 160, WHOLE, 40, 30, grey, Wave { flow: 2.0, ..deep }, mut colors, mut still) == 1
+    let moved: u64 = 0
+    for i in 0..1200u64 { if out[i] != still[i] { moved += 1 } }
+    assert moved > 300
+}
+
+test "a kept place is solid inside and crumbles at its edge" {
+    let colors: Vec<u32> = Vec.filled(40 * 30, 0)
+    assert keep_places([Frame { x: 5.0, y: 5.0, width: 30.0, height: 20.0 }], 40, 30, mut colors) == 1
+    let kept: u64 = 0
+    for i in 0..1200u64 { if colors[i] == 0 { kept += 1 } }
+    for row in 7..23u64 { for column in 7..33u64 { assert colors[row * 40 + column] == 0 } }
+    assert kept > 450 && kept < 580
+}
+
+test "two lines of text that touch share one background without a seam" {
+    let colors: Vec<u32> = Vec.filled(40 * 30, 0)
+    let lines = [Frame { x: 5.0, y: 5.0, width: 30.0, height: 10.0 }, Frame { x: 5.0, y: 14.0, width: 30.0, height: 10.0 }]
+    assert keep_places(lines, 40, 30, mut colors) == 1
+    for row in 7..22u64 { for column in 7..33u64 { assert colors[row * 40 + column] == 0 } }
+}
+
+/// A page with one square of another colour.
+priv fn page_with_square(back: u32, color: u32, side: u64) -> Vec<u8> {
+    let base = page(200, 200, back)
+    for row in 20..20 + side {
+        for column in 20..20 + side {
+            base[(row * 200 + column) * 4] = (color & 255).to_u8()
+            base[(row * 200 + column) * 4 + 1] = (color >> 8 & 255).to_u8()
+            base[(row * 200 + column) * 4 + 2] = (color >> 16 & 255).to_u8()
+        }
+    }
+    base
+}
+
+/// How colourful the loudest accent is, from 0 to 255.
+priv fn loudest(accents: [u32]) -> u32 {
+    let most: u32 = 0
+    for i in 0..accents.len() {
+        let red = accents[i] >> 24
+        let green = accents[i] >> 16 & 255
+        let blue = accents[i] >> 8 & 255
+        most = std.num.max(most, std.num.max(red, std.num.max(green, blue)) - std.num.min(red, std.num.min(green, blue)))
+    }
+    most
+}
+
+test "accents are as strong as the screen is colourful" {
+    let found: [u32; 5] = [0; 5]
+    // A big orange picture on a white page gives a real orange.
+    assert find_accents(page_with_square(0xFFFFFF, 0xE6781E, 80), 200, 200, 800, mut found) == 1
+    assert loudest(found) > 150
+    // A tiny icon must not paint everything in its colour.
+    assert find_accents(page_with_square(0xFFFFFF, 0xE6781E, 8), 200, 200, 800, mut found) == 1
+    assert loudest(found) < 75
+    // A dark theme that is barely blue stays barely blue.
+    assert find_accents(page(200, 200, 0x1E1E2A), 200, 200, 800, mut found) == 1
+    assert loudest(found) < 20 && found[0] >> 24 > 100
+    // A screen without colours gives greys.
+    assert find_accents(page(200, 200, 0x303030), 200, 200, 800, mut found) == 1
+    assert loudest(found) == 0
+    assert find_accents(page(200, 200, 0x303030), 200, 201, 800, mut found) == 0
+}
+
+test "the edge crumbles only outside the frame, and its colours run from one to the other" {
+    let accents: [u32; 2] = [0xFF8000FF, 0x0080FFFF]
+    let all: u64 = 0
+    for group in 0..3u32 {
+        let out: Vec<u32> = Vec.filled(46 * 36, 7)
+        assert petals(40, 30, 3, group, 3, accents, mut out) == 1
+        for row in 3..33u64 { for column in 3..43u64 { assert out[row * 46 + column] == 0 } }
+        for i in 0..out.len() { assert out[i] == 0 || out[i] >> 24 == 255 }
+        // Blue is the darker one, so it starts at the top left corner.
+        for column in 3..10u64 { for row in 0..3u64 { assert out[row * 46 + column] == 0 || out[row * 46 + column] & 255 > 150 } }
+        for column in 36..43u64 { for row in 33..36u64 { assert out[row * 46 + column] == 0 || out[row * 46 + column] & 255 < 100 } }
+        all += visible(out)
+    }
+    assert all > 80 && all < 200
+    let small: Vec<u32> = Vec.filled(46 * 36 - 1, 7)
+    assert petals(40, 30, 3, 0, 3, accents, mut small) == 0
+}
+
+test "the trail has no gaps and cools down to nothing" {
+    let base = page(40, 30, 0xFFFFFF)
+    let accents: [u32; 1] = [0xFF8000FF; 1]
+    let heat: Vec<f32> = Vec.filled(1200, 0.0)
+    let out: Vec<u32> = Vec.filled(1200, 7)
+    assert warm_trail(40, 30, 2.5, 10.5, 30.5, 10.5, mut heat) == 1
+    assert warm_trail(40, 30, 38.0, 28.0, 90.0, 90.0, mut heat) == 1 // leaves the screen
+    assert trail(base, 40, 30, 160, WHOLE, 40, 30, accents, 0.1, mut heat, mut out) == 1
+    for column in 2..31u64 { assert out[10 * 40 + column] >> 24 > 100 }
+    assert out[10 * 40 + 1] == 0 && out[9 * 40 + 10] == 0
+    for _ in 0..8u32 { assert trail(base, 40, 30, 160, WHOLE, 40, 30, accents, 0.1, mut heat, mut out) == 1 }
+    assert trail(base, 40, 30, 160, WHOLE, 40, 30, accents, 0.2, mut heat, mut out) == 0
+    assert visible(out) == 0
+}
+
+test "letters fill from left to right and stay inside their shape" {
+    let mask: Vec<u8> = Vec.filled(50 * 10, 255)
+    for row in 0..10u64 { mask[row * 50 + 20] = 0 }
+    let out: Vec<u32> = Vec.filled(50 * 10, 7)
+    assert ink(mask, 50, 10, 0.0, 0, mut out) == 1
+    assert visible(out) > 200 && visible(out) < 400
+    assert ink(mask, 50, 10, 1.0, 0, mut out) == 1
+    assert visible(out) == 490
+}
+
+test "the edge colour ignores the text inside" {
+    let base: Vec<u8> = Vec.filled(10 * 10 * 4, 200)
+    for i in 0..4u64 { base[(5 * 10 + 5) * 4 + i] = 0 }
+    assert export_edge_color(base, 10, 10, 40, 2, 2, 8, 8) == 0xC8C8C8FF
+    assert export_edge_color(base, 10, 10, 40, 5, 5, 8, 8) == 0
+}
+
+test "wrapped lines share a block" {
+    let text = "hello bigworldDone.Next"
+    let row = TextLine { x: 0.0, y: 0.0, width: 100.0, height: 10.0, start: 0, length: 9 }
+    let lines: Vec<TextLine> = [
+        row,
+        TextLine { y: 12.0, width: 90.0, start: 9, length: 5, ..row },
+        TextLine { y: 50.0, start: 14, length: 5, ..row },
+        TextLine { y: 62.0, start: 19, length: 4, ..row },
+    ]
+    let empty = TranslationRegion { line: row, line_height: 0.0, request: 0 }
+    let blocks: [TranslationRegion; 4] = [empty; 4]
+    let output: [u8; 32] = [0; 32]
+    assert translation_plan(lines, text, 0, mut blocks, mut output) == 3
+    assert blocks[0].line.height == 22.0 && blocks[0].line_height == 10.0
+    assert blocks[1].line.start == 15 && blocks[2].line.start == 20
+    assert std.bytes.eq(output[..15], "hello big world")
+}

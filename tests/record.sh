@@ -8,6 +8,7 @@ folder="$(mktemp -d)"
 KAPLYA_OUT="$folder" KAPLYA_EXTRA_SOURCES=tests/Autoplay.swift KAPLYA_SWIFT_FLAGS="-D TEST_BUILD" ./build.sh
 mkdir "$folder/frames"
 clipboard="$(pbpaste; echo x)"
+# Even a crash in the middle must not cost the person their clipboard.
+trap 'printf %s "${clipboard%x}" | pbcopy' EXIT
 KAPLYA_FRAMES="$folder/frames" "$folder/Kaplya.app/Contents/MacOS/Kaplya" --demo "$picture"
-printf %s "${clipboard%x}" | pbcopy
 echo "Frames: $folder/frames"
