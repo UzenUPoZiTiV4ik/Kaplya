@@ -215,19 +215,20 @@ enum Core {
         return Array(words.prefix(Int(written)))
     }
 
-    static func group(_ lines: [RecognizedLine]) -> [[RecognizedLine]] {
-        guard !lines.isEmpty else { return [] }
+    static func translationPlan(_ lines: [RecognizedLine], pair: LanguagePair) throws -> TranslationPlan {
         let (records, bytes) = pack(lines)
-        var numbers = [UInt32](repeating: 0, count: lines.count)
-        let count = kaplya_group_lines(records, records.count, bytes, bytes.count, &numbers, numbers.count)
-        guard count > 0 else { return [lines] }
-        var groups = [[RecognizedLine]](repeating: [], count: Int(count))
-        for (line, number) in zip(lines, numbers) { groups[Int(number)].append(line) }
-        return groups
+        var regions = [kaplya_TranslationRegion](repeating: .init(), count: records.count)
+        var joined = [UInt8](repeating: 0, count: bytes.count + records.count * 2)
+        let count = kaplya_translation_plan(records, records.count, bytes, bytes.count, pair.usesKazakhPack ? 1 : 0,
+                                            &regions, regions.count, &joined, joined.count)
+        guard count > 0 || lines.isEmpty else { throw TextToolError.translationFailed }
+        regions.removeLast(regions.count - Int(count))
+        return TranslationPlan(pair: pair, regions: regions, bytes: joined)
     }
 
     static func pack(_ lines: [RecognizedLine], scale: CGFloat = 1) -> ([TextLine], [UInt8]) {
         var bytes: [UInt8] = []
+        bytes.reserveCapacity(lines.reduce(0) { $0 + $1.text.utf8.count })
         let records = lines.map { line -> TextLine in
             let start = bytes.count
             bytes.append(contentsOf: line.text.utf8)

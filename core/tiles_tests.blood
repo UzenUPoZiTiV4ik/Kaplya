@@ -47,7 +47,11 @@ test "wrapped lines share a block" {
         TextLine { y: 50.0, start: 14, length: 5, ..row },
         TextLine { y: 62.0, start: 19, length: 4, ..row },
     ]
-    let blocks: [u32; 4] = [9; 4]
-    assert export_group_lines(lines, text, mut blocks) == 3
-    assert blocks[0] == 0 && blocks[1] == 0 && blocks[2] == 1 && blocks[3] == 2
+    let empty = TranslationRegion { line: row, line_height: 0.0, request: 0 }
+    let blocks: [TranslationRegion; 4] = [empty; 4]
+    let output: [u8; 32] = [0; 32]
+    assert translation_plan(lines, text, 0, mut blocks, mut output) == 3
+    assert blocks[0].line.height == 22.0 && blocks[0].line_height == 10.0
+    assert blocks[1].line.start == 15 && blocks[2].line.start == 20
+    assert std.bytes.eq(output[..15], "hello big world")
 }

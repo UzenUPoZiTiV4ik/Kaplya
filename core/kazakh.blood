@@ -1,0 +1,159 @@
+/// KazRush is a T5 encoder/decoder. The host owns the model and context, Blood drives
+/// the llama.cpp C API. The only host call in the loop is a cancellation check.
+namespace kaplya
+
+@repr(transparent) @derive(Copy)
+pub struct KazModel { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+pub struct KazContext { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+struct Vocabulary { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+struct Batch { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+struct Sampler { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+struct Memory { priv raw: u64 }
+
+extern service KazRush {
+    fn cancelled() -> u32 = "kaplya_translation_cancelled"
+    fn vocabulary(model: KazModel) -> Vocabulary = "llama_model_get_vocab"
+    fn start_token(model: KazModel) -> i32 = "llama_model_decoder_start_token"
+    fn tokenize(vocab: Vocabulary, @ptr text: [u8], length: i32, @ptr mut out: [i32],
+                capacity: i32, add_special: bool, parse_special: bool) -> i32 = "llama_tokenize"
+    fn finished(vocab: Vocabulary, token: i32) -> bool = "llama_vocab_is_eog"
+    fn detokenize(vocab: Vocabulary, @ptr tokens: [i32], count: i32, @ptr mut out: [u8],
+                  capacity: i32, remove_special: bool, unparse_special: bool) -> i32 = "llama_detokenize"
+
+    fn memory(ctx: KazContext) -> Memory = "llama_get_memory"
+    fn clear(memory: Memory, erase: bool) = "llama_memory_clear"
+    fn new_batch(ctx: KazContext) -> Option<Batch> = "llama_batch_ext_init"
+    fn free_batch(batch: Batch) = "llama_batch_ext_free"
+    fn reset(batch: Batch) = "llama_batch_ext_clear"
+    fn add(batch: Batch, sequence: i32, token: i32) -> i32 = "llama_batch_ext_add_token"
+    fn position(batch: Batch, index: i32, @ptr pos: [i32]) -> bool = "llama_batch_ext_set_pos"
+    fn logits(batch: Batch, index: i32, enabled: bool) -> bool = "llama_batch_ext_set_output_logits"
+    fn process(ctx: KazContext, mode: i32, batch: Batch) -> i32 = "llama_process"
+    fn greedy() -> Option<Sampler> = "llama_sampler_init_greedy"
+    fn sample(sampler: Sampler, ctx: KazContext, index: i32) -> i32 = "llama_sampler_sample"
+    fn free_sampler(sampler: Sampler) = "llama_sampler_free"
+}
+
+@derive(Copy)
+struct Decoder {
+    ctx: KazContext
+    vocab: Vocabulary
+    batch: Batch
+    sampler: Sampler
+    first: i32
+}
+
+priv const ENCODE: i32 = 0
+priv const DECODE: i32 = 1
+
+priv fn add_token(batch: Batch, token: i32, offset: i32) -> bool needs { KazRush } {
+    let index = KazRush.add(batch, 0, token)
+    let pos: [i32; 1] = [offset]
+    index >= 0 && KazRush.position(batch, index, pos)
+}
+
+/// Prefer sentence boundaries near the midpoint, then whitespace, then a UTF-8 boundary.
+/// Always make progress even for a single very long word.
+fn split_kazakh(text: [u8]) -> u64 {
+    let mid = text.len() / 2
+    let best = text.len()
+    let sentence = text.len()
+    for i in (mid / 2)..(text.len() - mid / 2) {
+        if i == 0 || !std.text.is_ascii_space(text[i]) { continue }
+        if best == text.len() || i + best <= mid * 2 { best = i }
+        if ends_sentence(text[i - 1]) && (sentence == text.len() || i + sentence <= mid * 2) { sentence = i }
+    }
+    if sentence < text.len() { return sentence }
+    if best < text.len() { return best }
+    while mid > 0 && (text[mid] & 0xC0) == 0x80 { mid -= 1 }
+    mid
+}
+
+/// Encode once, then decode one token at a time into a fixed stack buffer.
+/// The greedy sampler is stateless. Only the context memory must reset between blocks.
+priv fn translate_part(d: Decoder, text: [u8], mut out: [u8]) -> u64 needs { KazRush } {
+    if text.len() == 0 || out.len() == 0 || KazRush.cancelled() != 0 { return 0 }
+    let input: [i32; 256] = [0; 256]
+    let count = KazRush.tokenize(d.vocab, text, text.len().to_i32(), mut input, 256, true, false)
+    if count < 0 {
+        let split = split_kazakh(text)
+        if split == 0 { return 0 }
+        let next = split
+        while next < text.len() && std.text.is_ascii_space(text[next]) { next += 1 }
+        let left = translate_part(d, text[..split], mut out)
+        if left == 0 || left >= out.len() { return 0 }
+        if next == text.len() { return left }
+        out[left] = ' '
+        let right = translate_part(d, text[next..], mut out[(left + 1)..])
+        if right == 0 { return 0 }
+        return left + 1 + right
+    }
+    if count == 0 || count > 256 { return 0 }
+
+    KazRush.clear(KazRush.memory(d.ctx), false)
+    KazRush.reset(d.batch)
+    for i in 0..count.to_u64() {
+        if !add_token(d.batch, input[i], i.to_i32()) { return 0 }
+    }
+    if !KazRush.logits(d.batch, count - 1, true) || KazRush.process(d.ctx, ENCODE, d.batch) != 0 { return 0 }
+
+    let tokens: [i32; 512] = [0; 512]
+    let token = d.first
+    let limit = std.num.min(512, count.to_u64() * 3 + 16)
+    for i in 0..limit {
+        if KazRush.cancelled() != 0 { return 0 }
+        KazRush.reset(d.batch)
+        if !add_token(d.batch, token, i.to_i32()) || !KazRush.logits(d.batch, 0, true) { return 0 }
+        if KazRush.process(d.ctx, DECODE, d.batch) != 0 { return 0 }
+        token = KazRush.sample(d.sampler, d.ctx, -1)
+        if KazRush.finished(d.vocab, token) {
+            if i == 0 {
+                if text.len() > out.len() { return 0 }
+                return std.slice.copy_bytes(mut out, text)
+            }
+            let capacity = out.len().to_i32()
+            let size = KazRush.detokenize(d.vocab, tokens, i.to_i32(), mut out, capacity, true, false)
+            if size <= 0 { return 0 }
+            return size.to_u64()
+        }
+        tokens[i] = token
+    }
+    0
+}
+
+/// One batch, one sampler and one UTF-8 output buffer per selection. Request IDs in the
+/// plan are sequential on first appearance, so duplicate regions need no model call.
+@export("kaplya_kk_translate")
+pub fn translate_kazakh(model: KazModel, ctx: KazContext, regions: [TranslationRegion],
+                        text: [u8], mut ends: [u32], mut out: [u8]) -> u64 needs { KazRush } {
+    if text.len() > 0x7FFFFFFF || out.len() > 0x7FFFFFFF || ends.len() < regions.len() { return 0 }
+    let batch = KazRush.new_batch(ctx) ?? { return 0 }
+    defer KazRush.free_batch(batch)
+    let sampler = KazRush.greedy() ?? { return 0 }
+    defer KazRush.free_sampler(sampler)
+    let decoder = Decoder {
+        ctx, batch, sampler,
+        vocab: KazRush.vocabulary(model),
+        first: KazRush.start_token(model),
+    }
+    let count: u64 = 0
+    let used: u64 = 0
+    for block in regions {
+        if block.request == 0xFFFFFFFF || block.request.to_u64() < count { continue }
+        if block.request.to_u64() != count { return 0 }
+        let start = block.line.start.to_u64()
+        let end = start + block.line.length.to_u64()
+        if end > text.len() { return 0 }
+        let size = translate_part(decoder, text[start..end], mut out[used..])
+        if size == 0 { return 0 }
+        used += size
+        ends[count] = used.to_u32()
+        count += 1
+    }
+    count
+}

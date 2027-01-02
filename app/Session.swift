@@ -82,8 +82,13 @@ final class Session {
     var justCopied = false
     /// What was read from the current selection, so translating doesn't read it again.
     @ObservationIgnored var lines: [RecognizedLine]? {
-        didSet { imageText = lines.map { ImageText($0, scale: scale) } }
+        didSet {
+            imageText = lines.map { ImageText($0, scale: scale) }
+            lastTranslation = nil
+        }
     }
+    // Only the text and boxes for this selection. No model, extra picture or cross-screenshot cache.
+    @ObservationIgnored var lastTranslation: (pair: LanguagePair, blocks: [TranslatedBlock])?
     @ObservationIgnored private(set) var imageText: ImageText?
     var imageSelection = "" {
         didSet { if oldValue != imageSelection { justCopied = false } }

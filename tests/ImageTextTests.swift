@@ -8,8 +8,51 @@ enum Clipboard {
 
 @main
 struct ImageTextTests {
-    @MainActor static func main() {
+    static func testKazakh() async throws {
+        precondition(ReadableLanguage.all.filter { $0.id == "kk" } == [.kazakh])
+        precondition(!ReadableLanguage.targets.contains(.kazakh))
+        for greeting in ["Сәлем, әлем!", "Сэлем, элем!", "Салем, элем!"] {
+            precondition(TextTools.detectLanguage(of: greeting)?.languageCode == .kazakh)
+        }
+        let english = Locale.Language(identifier: "en")
+        let russian = Locale.Language(identifier: "ru")
+        precondition(TextTools.pair(from: russian, to: nil).target == english)
+        precondition(TextTools.pair(from: english, to: nil).target == russian)
+        let pair = TextTools.pair(from: ReadableLanguage.kazakh.language, to: english)
+        precondition(pair.usesKazakhPack)
+
+        let line = RecognizedLine(text: "Сәлем, әлем!", box: CGRect(x: 10, y: 10, width: 250, height: 30))
+        let label = RecognizedLine(text: "ID 123", box: line.box.offsetBy(dx: 0, dy: 60))
+        let untouched = try await TextTools.translate([label], pair)
+        precondition(untouched.first?.text == label.text)
+        if KazakhPack.isInstalled {
+            let repeatLine = line.offsetBy(dx: 0, dy: 120)
+            let blocks = try await TextTools.translate([line, label, repeatLine], pair)
+            precondition(blocks.map(\.text) == ["Привет, мир!", label.text, "Привет, мир!"])
+            precondition(blocks.map(\.box) == [line.box, label.box, repeatLine.box])
+
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await TextTools.translate([line], pair)
+            }
+            do {
+                _ = try await task.value
+                preconditionFailure("A cancelled translation must not return a result")
+            } catch is CancellationError {}
+        } else {
+            do {
+                _ = try await TextTools.translate([line], pair)
+                preconditionFailure("Missing Kazakh pack must require an explicit download")
+            } catch TextToolError.needsDownload(let requested) {
+                precondition(requested == pair)
+            }
+        }
+        print("OK: Kazakh detection, source picker, translation route and pack state")
+    }
+
+    @MainActor static func main() async throws {
         _ = NSApplication.shared
+        try await testKazakh()
         let mixed = RecognizedLine(text: "Swift世界 👋🏾 café", box: CGRect(x: 0, y: 0, width: 180, height: 20))
         precondition(mixed.words.map { String(mixed.text[$0]) } == ["Swift", "世", "界", "👋🏾", "café"])
         let map = ImageText([mixed], scale: 1)
@@ -28,6 +71,25 @@ struct ImageTextTests {
         window.contentView = canvas
         session.frame = CGRect(x: 50, y: 50, width: 600, height: 315)
         session.phase = .ready
+        if KazakhPack.isInstalled {
+            session.lines = [RecognizedLine(text: "Сәлем, әлем!", box: CGRect(x: 200, y: 200, width: 250, height: 30))]
+            session.detected = ReadableLanguage.kazakh.language
+            for _ in 0..<2 {
+                session.translate()
+                for _ in 0..<200 {
+                    if case .working = session.panel { try await Task.sleep(for: .milliseconds(10)) }
+                    else { break }
+                }
+                precondition(session.showsTranslation && session.panel == .shown("Привет, мир!"))
+                session.readText()
+                precondition(!session.showsTranslation && session.panel == .shown("Сәлем, әлем!"))
+                precondition(session.lastTranslation != nil && Clipboard.text.isEmpty)
+            }
+            session.closeText()
+            session.lines = nil
+            session.detected = nil
+            precondition(session.lastTranslation == nil)
+        }
         let first = RecognizedLine(text: "Привет мир", box: CGRect(x: 0, y: 0, width: 320, height: 40), wordBoxes: [
             CGRect(x: 0, y: 0, width: 200, height: 40), CGRect(x: 240, y: 0, width: 80, height: 40)
         ])

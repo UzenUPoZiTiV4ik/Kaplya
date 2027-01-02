@@ -18,7 +18,7 @@ KAPLYA_ADHOC=1 KAPLYA_OUT="$work" BLOOD_NO_VERDICT_CACHE=1 ./build.sh
 # Test the bridge and verify the actual linked app, not just the static library.
 tests/image-text.sh
 symbols="$(nm -gU "$app/Contents/MacOS/Kaplya")"
-for function in text_words text_layout text_row text_hit text_selection join_lines; do
+for function in text_words text_layout text_row text_hit text_selection join_lines translation_plan kk_hint kk_read kk_translate; do
     if ! grep -q " T _kaplya_${function}$" <<< "$symbols"; then
         echo "Missing Blood function in release: kaplya_$function" >&2
         exit 1

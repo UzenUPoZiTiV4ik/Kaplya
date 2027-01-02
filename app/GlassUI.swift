@@ -219,6 +219,8 @@ private struct IconButton: View {
 private struct TextCard: View {
     let session: Session
     @State private var isOpen = false
+    @State private var kazakhProgress: Progress?
+    @State private var downloadFailed = false
     private static let width: CGFloat = 350
 
     var body: some View {
@@ -271,10 +273,13 @@ private struct TextCard: View {
     }
 
     private func languageChip(_ name: String, _ role: LanguageRole) -> some View {
-        Button { session.picking = session.picking == role ? nil : role } label: {
+        let fixed = role == .target && source?.languageCode == .kazakh
+        return Button { session.picking = session.picking == role ? nil : role } label: {
             HStack(spacing: 5) {
                 Text(name).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(session.picking == role ? 180 : 0))
+                if !fixed {
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(session.picking == role ? 180 : 0))
+                }
             }
             .font(.system(size: 13, weight: .semibold, design: .rounded))
             .padding(.horizontal, 11)
@@ -283,7 +288,14 @@ private struct TextCard: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .help(role == .source ? "Язык на картинке" : "На какой язык перевести")
+        .disabled(fixed || kazakhProgress != nil)
+        .help(languageHint(for: role))
+    }
+
+    private func languageHint(for role: LanguageRole) -> String {
+        if role == .source { return "Язык на картинке" }
+        if source?.languageCode == .kazakh { return "С казахского доступен перевод на русский" }
+        return "На какой язык перевести"
     }
 
     /// Lives inside the card: a system menu could open behind our full-screen window.
@@ -293,7 +305,7 @@ private struct TextCard: View {
                 if role == .source {
                     languageRow("Определить само", isOn: session.chosenSource == nil) { session.choose(source: nil) }
                 }
-                ForEach(ReadableLanguage.all) { language in
+                ForEach(role == .source ? ReadableLanguage.all : ReadableLanguage.targets) { language in
                     let isOn = role == .source ? session.chosenSource == language : session.chosenTarget == language
                     languageRow(language.name, isOn: isOn) {
                         if role == .source { session.choose(source: language) } else { session.choose(target: language) }
@@ -343,8 +355,44 @@ private struct TextCard: View {
             Label(message, systemImage: "exclamationmark.circle").font(.system(size: 13, weight: .medium))
             Text("Если язык определился неверно, выбери его сверху.").font(.system(size: 12)).foregroundStyle(.secondary)
         case .needsDownload(let pair):
-            Text(TextToolError.needsDownload(pair).localizedDescription).font(.system(size: 13, weight: .medium))
-            wideButton("Скачать язык", icon: "arrow.down.circle", isMain: true) { session.download = pair }
+            if pair.usesKazakhPack {
+                kazakhDownload
+            } else {
+                Text(TextToolError.needsDownload(pair).localizedDescription).font(.system(size: 13, weight: .medium))
+                wideButton("Скачать язык", icon: "arrow.down.circle", isMain: true) { session.download = pair }
+            }
+        }
+    }
+
+    @ViewBuilder private var kazakhDownload: some View {
+        if let progress = kazakhProgress {
+            ProgressView(progress)
+                .progressViewStyle(.linear)
+                .task {
+                    do {
+                        try await KazakhPack.install(progress: progress)
+                        guard !Task.isCancelled, kazakhProgress === progress else { return }
+                        kazakhProgress = nil
+                        session.choose(source: session.chosenSource) // Re-read with the Kazakh alphabet.
+                    } catch {
+                        guard !Task.isCancelled, kazakhProgress === progress else { return }
+                        downloadFailed = true
+                        kazakhProgress = nil
+                    }
+                }
+            wideButton("Отменить", icon: "xmark", isMain: false) { kazakhProgress = nil }
+        } else {
+            Text(downloadFailed
+                 ? "Не удалось скачать язык. Проверь интернет и свободное место на Mac."
+                 : "Скачай казахский язык один раз. Распознавание и перевод работают на Mac без интернета.")
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            wideButton(downloadFailed ? "Попробовать снова" : "Скачать язык · 217 МБ", icon: "arrow.down.circle", isMain: true) {
+                downloadFailed = false
+                let progress = Progress(totalUnitCount: KazakhPack.size)
+                progress.localizedDescription = "Скачиваю казахский язык…"
+                kazakhProgress = progress
+            }
         }
     }
 

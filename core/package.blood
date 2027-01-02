@@ -1,4 +1,4 @@
 Package {
     name: "kaplya"
-    ffi: Ffi { symbols: ["kaplya_*"] }
+    ffi: Ffi { symbols: ["kaplya_*", "llama_*", "TessBaseAPI*", "TessDeleteText"] }
 }

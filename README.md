@@ -16,7 +16,6 @@
 </p>
 
 <p align="center">
-  <img src="docs/size.png" width="32%" alt="Under 2 MB installed">
   <a href="core/image_text.blood"><img src="docs/blood.png" width="32%" alt="Core written in Blood"></a>
   <a href="PROJECT.md"><img src="docs/speed.png" width="32%" alt="14-20 ms per screen capture on an Apple M5 after the first capture"></a>
 </p>
@@ -25,7 +24,7 @@
 
 ![Two lines selected directly on the original screenshot without opening a text panel.](docs/selection.png)
 
-Kaplya takes up **1.79 MB** on your Mac (2.43 MB download). The [Blood core](core/) handles [text selection](core/image_text.blood), frame geometry, and pixel-level drawing. Swift connects it to the macOS interface, screen capture, Apple Vision, Core Text, and Translation.
+A local build takes about **9 MB** without language packs. The [Blood core](core/) handles [text selection](core/image_text.blood), frame geometry, and pixel-level drawing. Swift connects it to the macOS interface, screen capture, Apple Vision, Core Text, and Translation.
 
 <details>
 <summary>How fast is it?</summary>
@@ -64,6 +63,8 @@ Press **⌘E** and drag a rectangle around what you want to capture. On a multi-
 
 ![The same screenshot with an English passage translated into Russian, both on the image and in the text panel.](docs/translation.png)
 
+**Kazakh → Russian (source build).** Click **Перевести** (Translate). If a short phrase is misidentified, pick **Казахский** (Kazakh) on the left. Click **Скачать язык · 217 МБ** once to download the Tesseract and KazRush models. Kaplya rereads the selection with the Kazakh alphabet and translates it locally. The [Blood core](core/kazakh.blood) translates repeated phrases once. Switching between the original and translation reuses the result for the current selection and language pair. Neither screenshots nor recognized text are uploaded.
+
 By default, Kaplya translates Russian into English and other languages into Russian. Click the language names at the top of the panel to choose a different pair. If a language is missing, click **Скачать язык** (Download language) and follow the macOS prompt.
 
 ## Change the capture shortcut
@@ -92,7 +93,7 @@ Click the **drop icon → Сочетание клавиш…** (Keyboard Shortcu
 <details>
 <summary><strong>Build from source</strong></summary>
 
-For a local build, use an Apple silicon Mac with Xcode and the macOS 26.4 SDK or later. You don't need developer tools to install the DMG.
+For a local build, use an Apple silicon Mac with Xcode, the macOS 26.4 SDK or later, and CMake (`brew install cmake`). You don't need developer tools to install the DMG.
 
 ```sh
 git clone https://github.com/UzenUPoZiTiV4ik/Kaplya.git
@@ -100,7 +101,7 @@ cd Kaplya
 ./install.sh
 ```
 
-The installer downloads Blood 0.0.24, verifies its SHA-256 checksum, runs the core tests, builds Kaplya, and launches it from Applications. To update a local build, run `git pull --ff-only` and then `./install.sh` again.
+The installer downloads Blood 0.0.24 and the Leptonica, Tesseract and llama.cpp sources, verifies their SHA-256 checksums, runs the core tests, builds Kaplya, and launches it from Applications. To update a local build, run `git pull --ff-only` and then `./install.sh` again.
 
 The installer creates a local signing identity in `~/Library/Application Support/Kaplya Signing` so macOS can recognize subsequent builds. Keep this folder private.
 

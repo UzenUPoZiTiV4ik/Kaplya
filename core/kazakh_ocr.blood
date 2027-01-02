@@ -1,0 +1,136 @@
+/// UTF-8 bytes D0...D3 lead the Cyrillic block U+0400...U+04FF.
+namespace kaplya
+
+fn has_cyrillic(text: [u8]) -> bool {
+    for byte in text {
+        if byte >= 0xD0 && byte <= 0xD3 { return true }
+    }
+    false
+}
+
+/// Fast exit for non-Cyrillic OCR. Vision can substitute Russian vowels in a greeting
+/// so completely that the system language recognizer confidently reports Russian.
+@export("kaplya_kk_hint")
+pub fn kazakh_hint(bytes: [u8]) -> u32 {
+    if !has_cyrillic(bytes) { return 0 }
+    let end = std.num.min(bytes.len(), 96)
+    while end > 0 && end < bytes.len() && (bytes[end] & 0xC0) == 0x80 { end -= 1 }
+    let prefix = std.text.from_utf8_slice(bytes[..end]) ?? { return 1 }
+    let first = ""
+    let second = ""
+    let separated = false
+    for scalar: u32 in prefix.chars() {
+        let c = std.text.Char(scalar)
+        if std.text.is_alphabetic(c) {
+            if separated { std.text.push_char(mut second, std.text.lower_char(c)) }
+            else { std.text.push_char(mut first, std.text.lower_char(c)) }
+        } else if second.len() > 0 { break }
+        else if first.len() > 0 { separated = true }
+    }
+    if first == "сэлем" || first == "селем" || first == "салем" || first == "сэлеметсіз" { return 2 }
+    if first == "кайырлы" && second == "кун" { return 2 }
+    1
+}
+
+@repr(transparent) @derive(Copy)
+struct KazReader { priv raw: u64 }
+
+extern service Tess {
+    fn create() -> Option<KazReader> = "TessBaseAPICreate"
+    fn destroy(reader: KazReader) = "TessBaseAPIDelete"
+    fn load(reader: KazReader, path: std.ffi.CStr, lang: std.ffi.CStr) -> i32 = "TessBaseAPIInit3"
+    fn mode(reader: KazReader, mode: i32) = "TessBaseAPISetPageSegMode"
+    fn image(reader: KazReader, @ptr pixels: [u8], width: i32, height: i32,
+             channels: i32, stride: i32) = "TessBaseAPISetImage"
+    fn read(reader: KazReader) -> Option<std.ffi.CStr> = "TessBaseAPIGetUTF8Text"
+    fn confidence(reader: KazReader) -> i32 = "TessBaseAPIMeanTextConf"
+    fn release(text: std.ffi.CStr) = "TessDeleteText"
+}
+
+fn line_crop(line: TextLine, width: u32, height: u32) -> Area {
+    let margin = line.height * 0.15
+    let crop = Area {
+        left: std.f32.floor(line.x - margin).to_i64()
+        top: std.f32.floor(line.y - margin).to_i64()
+        right: std.f32.ceil(line.x + line.width + margin).to_i64()
+        bottom: std.f32.ceil(line.y + line.height + margin).to_i64()
+    }
+    crop.overlap(Area { left: 0, top: 0, right: width.to_i64(), bottom: height.to_i64() })
+}
+
+@inline
+priv fn gray(pixels: [u8], at: u64) -> u32 {
+    (29 * pixels[at].to_u32() + 150 * pixels[at + 1].to_u32() + 77 * pixels[at + 2].to_u32()) >> 8
+}
+
+/// Bilinear sampling from the original BGRA buffer directly into one reusable grayscale row image.
+/// The top edge estimates the background: inverting dark themes here avoids a second OCR pass.
+fn prepare_line(pixels: [u8], stride: u64, crop: Area, mut scratch: Vec<u8>) -> u64 {
+    if crop.is_empty() { return 0 }
+    let w = (crop.right - crop.left).to_u64()
+    let h = (crop.bottom - crop.top).to_u64()
+    let width = std.num.min(12000u64, w * 60 / h)
+    if width == 0 { return 0 }
+    let height = std.num.min(60u64, h * 12000 / w)
+    if height == 0 { return 0 }
+    scratch.resize_u8(width * height, 0)
+    let start = crop.top.to_u64() * stride + crop.left.to_u64() * 4
+    let light: u64 = 0
+    for x in 0..w { light += gray(pixels, start + x * 4).to_u64() }
+    let invert: u32 = if light < 128 * w { 255 } else { 0 }
+    for y in 0..height {
+        let sy = std.num.max(128u64, (2 * y + 1) * 128 * h / height) - 128
+        let a = start + (sy >> 8) * stride
+        let b = start + std.num.min((sy >> 8) + 1, h - 1) * stride
+        let dy = (sy & 255).to_u32()
+        for x in 0..width {
+            let sx = std.num.max(128u64, (2 * x + 1) * 128 * w / width) - 128
+            let left = (sx >> 8) * 4
+            let right = std.num.min(left + 4, (w - 1) * 4)
+            let dx = (sx & 255).to_u32()
+            let top = gray(pixels, a + left) * (256 - dx) + gray(pixels, a + right) * dx
+            let bottom = gray(pixels, b + left) * (256 - dx) + gray(pixels, b + right) * dx
+            let value = (top * (256 - dy) + bottom * dy + 32768) >> 16
+            scratch[y * width + x] = (value ^ invert).to_u8()
+        }
+    }
+    width
+}
+
+priv fn recognize_line(reader: KazReader, pixels: [u8], width: u64, mut out: [u8]) -> u64 needs { Tess } {
+    Tess.image(reader, pixels, width.to_i32(), (pixels.len() / width).to_i32(), 1, width.to_i32())
+    let result = Tess.read(reader) ?? { return 0 }
+    defer Tess.release(result)
+    if Tess.confidence(reader) < 35 { return 0 }
+    let string = result.to_str() ?? { return 0 }
+    let clean = std.text.trim_view(string)
+    if clean.len() > out.len() || !has_cyrillic(clean) { return 0 }
+    std.slice.copy_bytes(mut out, clean)
+}
+
+/// Each worker owns a Tesseract instance. Empty spans mean "keep the Vision result".
+@export("kaplya_kk_read")
+pub fn read_kazakh(path: std.ffi.CStr, pixels: [u8], width: u32, height: u32, stride: u32,
+                   lines: [TextLine], text: [u8], mut ends: [u32], mut out: [u8]) -> u32 needs { Tess } {
+    if width.to_u64() * 4 > stride.to_u64() || stride.to_u64() * height.to_u64() > pixels.len() { return 0 }
+    if ends.len() < lines.len() { return 0 }
+    let reader = Tess.create() ?? { return 0 }
+    defer Tess.destroy(reader)
+    if Tess.load(reader, path, c"kaz") != 0 { return 0 }
+    Tess.mode(reader, 7) // PSM_SINGLE_LINE: Vision has already located the lines.
+    let scratch: Vec<u8> = []
+    let used: u64 = 0
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let start = line.start.to_u64()
+        let end = start + line.length.to_u64()
+        if end > text.len() { return 0 }
+        if has_cyrillic(text[start..end]) {
+            let crop = line_crop(line, width, height)
+            let columns = prepare_line(pixels, stride.to_u64(), crop, mut scratch)
+            if columns > 0 { used += recognize_line(reader, scratch, columns, mut out[used..]) }
+        }
+        ends[i] = used.to_u32()
+    }
+    1
+}

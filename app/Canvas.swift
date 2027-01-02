@@ -419,6 +419,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         try Task.checkCancellation()
         // The frame may have moved on while we were reading.
         guard session.frame == area, session.chosenSource == language else { throw CancellationError() }
+        reading = nil // Only share in-flight work. A new language pack can change the next read.
         if session.lines == nil { session.lines = lines }
         session.detected = TextTools.detectLanguage(of: Core.join(lines, flowing: true))
         if let window, window.isKeyWindow {
@@ -464,24 +465,26 @@ final class Canvas: NSView, NSTextFieldDelegate {
             do {
                 guard let lines = try await self?.readLines(in: area), let self, !Task.isCancelled else { return }
                 guard !lines.isEmpty else { return session.panel = .failed("Тут нет текста") }
-                let inverse = CGAffineTransform(scaleX: 1 / session.scale, y: 1 / session.scale)
-                let covers = Core.group(lines).map { group in
-                    group.dropFirst().reduce(group[0].box) { $0.union($1.box) }.applying(inverse).insetBy(dx: -5, dy: -5).intersection(area)
-                }
-                bloom.hide(covers, from: area.origin, cell: 13, share: 1)
-                let covered = ContinuousClock.now
-
                 guard let source = session.chosenSource?.language ?? session.detected else { throw TextToolError.unknownLanguage }
-                let blocks = try await TextTools.translate(lines, TextTools.pair(from: source, to: session.chosenTarget?.language))
-                try Task.checkCancellation()
-                let text = blocks.map(\.text).joined(separator: "\n")
-                // Wait for the tiles to close before painting the translation.
-                if !Bloom.isCalm { try await Task.sleep(until: covered + .milliseconds(620)) }
-                try Task.checkCancellation()
+                let pair = TextTools.pair(from: source, to: session.chosenTarget?.language)
+                let blocks: [TranslatedBlock]
+                if let cached = session.lastTranslation, cached.pair == pair {
+                    blocks = cached.blocks
+                } else {
+                    let plan = try Core.translationPlan(lines, pair: pair)
+                    let inverse = CGAffineTransform(scaleX: 1 / session.scale, y: 1 / session.scale)
+                    let covers = plan.regions.map {
+                        $0.box.applying(inverse).insetBy(dx: -5, dy: -5).intersection(area)
+                    }
+                    bloom.hide(covers, from: area.origin, cell: 13, share: 1, quick: true)
+                    blocks = try await TextTools.translate(plan)
+                    try Task.checkCancellation()
+                    session.lastTranslation = (pair, blocks)
+                }
                 session.showTranslation(blocks)
                 repaint()
-                bloom.reveal(spread: 0.7)
-                session.panel = .shown(text)
+                bloom.reveal(spread: 0.12)
+                session.panel = .shown(blocks.map(\.text).joined(separator: "\n"))
             } catch {
                 self?.fail(error)
             }
@@ -493,7 +496,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         bloom.reveal()
         if case TextToolError.needsDownload(let pair) = error {
             // The system's download window has to appear above ours.
-            window?.level = .normal
+            if !pair.usesKazakhPack { window?.level = .normal }
             session.panel = .needsDownload(pair)
         } else {
             session.panel = .failed(error.localizedDescription)

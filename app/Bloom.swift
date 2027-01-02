@@ -73,7 +73,7 @@ final class Bloom {
     }
 
     /// Grows tiles over the areas and keeps them breathing until `reveal`.
-    func hide(_ areas: [CGRect], from origin: CGPoint, cell: CGFloat, share: Float) {
+    func hide(_ areas: [CGRect], from origin: CGPoint, cell: CGFloat, share: Float, quick: Bool = false) {
         guard !Bloom.isCalm else { return }
         let now = CACurrentMediaTime()
         for (index, area) in areas.enumerated() {
@@ -84,13 +84,14 @@ final class Bloom {
                     let petal = Bloom.petals[Int(tile.weight * 1000) % Bloom.petals.count]
                     cellLayer.backgroundColor = NSColor(packed: petal, space: CGColorSpace(name: CGColorSpace.sRGB)!).cgColor
                 }
-                let delay = Double(tile.birth) * 0.3
+                let delay = Double(tile.birth) * (quick ? 0.055 : 0.3)
                 let grow = CASpringAnimation(keyPath: "transform.scale")
                 grow.fromValue = 0
                 grow.toValue = 1
                 grow.damping = 13
                 grow.stiffness = 210
                 grow.duration = grow.settlingDuration
+                if quick { grow.speed = 3 }
                 grow.beginTime = now + delay
                 grow.fillMode = .backwards
                 cellLayer.add(grow, forKey: "grow")
@@ -118,7 +119,8 @@ final class Bloom {
             fade.fromValue = 1
             fade.toValue = 0
             let shrink = CABasicAnimation(keyPath: "transform.scale")
-            shrink.fromValue = 1
+            // The translation can arrive before a tile finishes growing.
+            shrink.fromValue = cellLayer.presentation()?.value(forKeyPath: "transform.scale") ?? 1
             shrink.toValue = 0.15
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0

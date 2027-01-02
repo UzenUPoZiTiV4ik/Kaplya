@@ -153,7 +153,7 @@ enum ReaderHelper {
               let pixels = try? input.readExactly(request.width * request.height * 4),
               let image = image(pixels, request) {
             // A failed read ends the helper, and the app sees that as an error.
-            guard let lines = try? await recognize(image, language: request.language),
+            guard let lines = try? await recognize(image, pixels: pixels, language: request.language),
                   let answer = try? JSONEncoder().encode(lines),
                   (try? output.writeMessage(answer)) != nil else { return }
         }
@@ -171,7 +171,15 @@ enum ReaderHelper {
     private static let overlap: CGFloat = 60
     private static let parallelReads = 4
 
-    static func recognize(_ image: CGImage, language: String?) async throws -> [RecognizedLine] {
+    static func recognize(_ image: CGImage, pixels: Data, language: String?) async throws -> [RecognizedLine] {
+        let kazakh = language == ReadableLanguage.kazakh.readerID
+        let lines = try await readWithVision(image, language: kazakh ? "ru-RU" : language)
+        guard kazakh || language == nil, KazakhPack.isInstalled else { return lines }
+        guard kazakh || TextTools.detectLanguage(of: Core.join(lines, flowing: true), cyrillicOnly: true)?.languageCode == .kazakh else { return lines }
+        return try await KazakhOCR(image: image, pixels: pixels).refine(lines)
+    }
+
+    private static func readWithVision(_ image: CGImage, language: String?) async throws -> [RecognizedLine] {
         let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         if whole.width <= piece.width && whole.height <= piece.height { return try await observe(image, in: whole, language: language) }
 

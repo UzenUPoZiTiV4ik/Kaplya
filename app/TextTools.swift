@@ -10,23 +10,54 @@ struct TranslatedBlock {
     let lineHeight: CGFloat
 }
 
-/// A language that macOS can read from pictures.
+/// The same Blood plan drives the animation, translation and final placement.
+struct TranslationPlan {
+    let pair: LanguagePair
+    let regions: [kaplya_TranslationRegion]
+    let bytes: [UInt8]
+
+    // Only the system translator needs individual Swift strings as input.
+    var requests: [String] {
+        var texts: [String] = []
+        for region in regions where Int(region.request) == texts.count {
+            texts.append(source(region))
+        }
+        return texts
+    }
+
+    func source(_ region: kaplya_TranslationRegion) -> String {
+        let start = Int(region.line.start)
+        let end = start + Int(region.line.length)
+        return String(decoding: bytes[start..<end], as: UTF8.self)
+    }
+}
+
+extension kaplya_TranslationRegion {
+    var box: CGRect {
+        CGRect(x: CGFloat(line.x), y: CGFloat(line.y), width: CGFloat(line.width), height: CGFloat(line.height))
+    }
+}
+
+/// A language Kaplya can read from pictures.
 struct ReadableLanguage: Identifiable, Hashable {
     let id: String // "en", "zh-Hans"
-    let visionID: String // "en-US", "zh-Hans"
+    let readerID: String // A Vision locale, or "kk" for the Kazakh reader.
     var language: Locale.Language { Locale.Language(identifier: id) }
     var name: String { ReadableLanguage.name(of: language) }
 
+    static let kazakh = ReadableLanguage(id: "kk", readerID: "kk")
+    static let targets: [ReadableLanguage] = all.filter { $0 != .kazakh }
+
     static let all: [ReadableLanguage] = {
         let supported = (try? VNRecognizeTextRequest().supportedRecognitionLanguages()) ?? ["en-US", "ru-RU"]
-        var seen: Set<String> = ["ars", "no", "nn"] // near duplicates of Arabic and Norwegian
+        var seen: Set<String> = ["ars", "no", "nn", kazakh.id] // near duplicates of Arabic and Norwegian
         let languages = supported.compactMap { visionID -> ReadableLanguage? in
             let id = visionID.hasPrefix("zh") ? visionID : String(visionID.prefix { $0 != "-" })
-            return seen.insert(id).inserted ? ReadableLanguage(id: id, visionID: visionID) : nil
+            return seen.insert(id).inserted ? ReadableLanguage(id: id, readerID: visionID) : nil
         }
-        let favourites = ["ru", "en", "uk", "de", "fr", "es", "it", "zh-Hans", "ja", "ko"]
+        let favourites = ["ru", "en", "kk", "uk", "de", "fr", "es", "it", "zh-Hans", "ja", "ko"]
         func rank(_ language: ReadableLanguage) -> Int { favourites.firstIndex(of: language.id) ?? favourites.count }
-        return languages.sorted { (rank($0), $0.name) < (rank($1), $1.name) }
+        return (languages + [kazakh]).sorted { (rank($0), $0.name) < (rank($1), $1.name) }
     }()
 
     static func name(of language: Locale.Language) -> String {
@@ -38,12 +69,14 @@ struct ReadableLanguage: Identifiable, Hashable {
 struct LanguagePair: Equatable {
     let source: Locale.Language
     let target: Locale.Language
+    var usesKazakhPack: Bool { source.languageCode == .kazakh && target.languageCode == .russian }
     var label: String { "\(source.languageCode?.identifier.uppercased() ?? "?") → \(target.languageCode?.identifier.uppercased() ?? "?")" }
 }
 
 enum TextToolError: LocalizedError {
     case unknownLanguage
     case readingFailed
+    case translationFailed
     case unsupported(LanguagePair)
     case needsDownload(LanguagePair)
 
@@ -51,6 +84,7 @@ enum TextToolError: LocalizedError {
         switch self {
         case .unknownLanguage: "Не понял, какой это язык"
         case .readingFailed: "Не получилось прочитать, попробуй ещё раз"
+        case .translationFailed: "Не получилось перевести. Попробуй выделить меньше текста."
         case .unsupported(let pair): "macOS не умеет переводить \(pair.label)"
         case .needsDownload(let pair): "Для \(pair.label) нужно один раз скачать язык"
         }
@@ -62,7 +96,7 @@ enum TextTools {
     static func recognize(_ picture: Picture, in area: CGRect, language: ReadableLanguage? = nil) async throws -> [RecognizedLine] {
         let area = picture.clip(area)
         guard !area.isEmpty else { return [] }
-        return try await Reader.shared.read(picture, in: area, language: language?.visionID)
+        return try await Reader.shared.read(picture, in: area, language: language?.readerID)
     }
 
     /// macOS prepares its text models on the first use after every update of the system or of Kaplya,
@@ -92,41 +126,62 @@ enum TextTools {
         }
     }
 
-    static func detectLanguage(of text: String) -> Locale.Language? {
-        NLLanguageRecognizer.dominantLanguage(for: text).map { Locale.Language(identifier: $0.rawValue) }
+    static func detectLanguage(of text: String, cyrillicOnly: Bool = false) -> Locale.Language? {
+        var input = text
+        let hint = input.withUTF8 { kaplya_kk_hint($0.baseAddress, $0.count) }
+        if hint == 0 && cyrillicOnly { return nil }
+        if hint == 2 { return ReadableLanguage.kazakh.language }
+        return NLLanguageRecognizer.dominantLanguage(for: text).map { Locale.Language(identifier: $0.rawValue) }
     }
 
     /// Unless chosen by hand, Russian becomes English and everything else becomes Russian.
     static func pair(from source: Locale.Language, to chosen: Locale.Language?) -> LanguagePair {
-        if let chosen, chosen.minimalIdentifier != source.minimalIdentifier { return LanguagePair(source: source, target: chosen) }
+        if source.languageCode != .kazakh, let chosen, chosen.minimalIdentifier != source.minimalIdentifier {
+            return LanguagePair(source: source, target: chosen)
+        }
         return LanguagePair(source: source, target: Locale.Language(identifier: source.languageCode == .russian ? "en" : "ru"))
     }
 
     static func translate(_ lines: [RecognizedLine], _ pair: LanguagePair) async throws -> [TranslatedBlock] {
-        let groups = Core.group(lines)
+        try await translate(Core.translationPlan(lines, pair: pair))
+    }
+
+    static func translate(_ plan: TranslationPlan) async throws -> [TranslatedBlock] {
+        let pair = plan.pair
+        let translated: [String]
         #if TEST_BUILD
         // Only for trying the animations on a Mac without language packs, see tests/record.sh.
         try await Task.sleep(for: .milliseconds(500))
-        return groups.map { group in
-            let box = group.dropFirst().reduce(group[0].box) { $0.union($1.box) }
-            return TranslatedBlock(text: "\(pair.label): " + String(repeating: "пробный текст ", count: group.count * 2), box: box, lineHeight: group[0].box.height)
-        }
+        translated = plan.requests.map { _ in "\(pair.label): пробный текст" }
         #else
+        if !plan.regions.contains(where: { $0.request == 0 }) {
+            translated = []
+        } else if pair.usesKazakhPack {
+            guard KazakhPack.isInstalled else { throw TextToolError.needsDownload(pair) }
+            translated = try KazakhTranslator.translate(plan)
+        } else {
+            translated = try await translateWithApple(plan.requests, pair)
+        }
+        #endif
+        return plan.regions.map { region in
+            let text = region.request == UInt32.max ? plan.source(region) : translated[Int(region.request)]
+            return TranslatedBlock(text: text, box: region.box, lineHeight: CGFloat(region.line_height))
+        }
+    }
+
+    private static func translateWithApple(_ texts: [String], _ pair: LanguagePair) async throws -> [String] {
         let session = try await openSession(pair)
-        let requests = groups.enumerated().map {
-            TranslationSession.Request(sourceText: Core.join($0.element, flowing: true), clientIdentifier: String($0.offset))
+        let requests = texts.enumerated().map {
+            TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
         }
         var translated: [Int: String] = [:]
         for response in try await session.translations(from: requests) {
-            if let index = response.clientIdentifier.flatMap({ Int($0) }) { translated[index] = response.targetText }
+            if let index = response.clientIdentifier.flatMap(Int.init) { translated[index] = response.targetText }
         }
-        return groups.enumerated().compactMap { index, group in
-            guard let text = translated[index] else { return nil }
-            let box = group.dropFirst().reduce(group[0].box) { $0.union($1.box) }
-            let lineHeight = group.map(\.box.height).reduce(0, +) / CGFloat(group.count)
-            return TranslatedBlock(text: text, box: box, lineHeight: lineHeight)
+        return try texts.indices.map { index in
+            guard let text = translated[index] else { throw TextToolError.translationFailed }
+            return text
         }
-        #endif
     }
 
     private static func openSession(_ pair: LanguagePair) async throws -> TranslationSession {

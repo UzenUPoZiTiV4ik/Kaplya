@@ -22,6 +22,9 @@ mkdir -p build
     "$BLOOD" build kaplya --release --emit staticlib --emit-header ../build/kaplya_core.h -o ../build/libkaplya.a
 )
 
+source tools/kazakh.sh
+build_kazakh
+
 app="${KAPLYA_OUT:-build}/Kaplya.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 if [ ! -f build/AppIcon.icns ] || [ tools/icon.swift -nt build/AppIcon.icns ]; then
@@ -34,9 +37,10 @@ cp app/Info.plist "$app/Contents/Info.plist"
 notices="$app/Contents/Resources/Blood"
 mkdir -p "$notices"
 cp "$(dirname "$BLOOD")"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/"
+cp -R "$kazakh/licenses/" "$app/Contents/Resources/Kazakh/"
 xcrun --sdk macosx swiftc app/*.swift ${KAPLYA_EXTRA_SOURCES:-} build/libkaplya.a \
     -O -wmo -Xlinker -dead_strip -swift-version 5 -target arm64-apple-macos26.0 \
-    -import-objc-header build/kaplya_core.h \
+    "${kazakh_flags[@]}" \
     ${KAPLYA_SWIFT_FLAGS:-} \
     -o "$app/Contents/MacOS/Kaplya"
 strip -x "$app/Contents/MacOS/Kaplya" 2>/dev/null

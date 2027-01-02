@@ -8,6 +8,7 @@ for file in app/*.swift; do
     if [ "$file" != app/main.swift ]; then sources+=("$file"); fi
 done
 
-xcrun swiftc -swift-version 5 -import-objc-header build/kaplya_core.h \
+source tools/kazakh.sh
+xcrun swiftc -swift-version 5 "${kazakh_flags[@]}" \
     "${sources[@]}" tests/ImageTextTests.swift build/libkaplya.a -o build/ImageTextTests
 build/ImageTextTests

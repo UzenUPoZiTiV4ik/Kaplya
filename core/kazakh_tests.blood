@@ -1,0 +1,59 @@
+namespace kaplya
+
+test "Kazakh hints tolerate Vision substitutions, punctuation and case" {
+    assert kazakh_hint("СЭЛЕМ, ЭЛЕМ!") == 2
+    assert kazakh_hint("«Салем!»") == 2
+    assert kazakh_hint("Кайырлы кун!") == 2
+    assert kazakh_hint("Какой сегодня день?") == 1
+    assert kazakh_hint("Version 2.0") == 0
+    assert kazakh_hint("") == 0
+}
+
+test "long text splits at sentences or whole UTF-8 characters" {
+    let sentence = "Астана. Мен келдім."
+    let split = split_kazakh(sentence)
+    assert std.bytes.eq(sentence[..split], "Астана.")
+    let word = "Қазақстан"
+    let mid = split_kazakh(word)
+    assert mid > 0 && mid < word.len() && word.is_char_boundary(mid)
+    assert split_kazakh("") == 0
+}
+
+test "duplicate sentences keep their own boxes but share the same translation" {
+    let text = "Сәлем!2026Сәлем!OK"
+    let row = TextLine { x: 0.0, y: 0.0, width: 90.0, height: 20.0, start: 0, length: 11 }
+    let rows: Vec<TextLine> = [
+        row,
+        TextLine { y: 40.0, start: 11, length: 4, ..row },
+        TextLine { y: 80.0, start: 15, ..row },
+        TextLine { y: 120.0, start: 26, length: 2, ..row },
+    ]
+    let empty = TranslationRegion { line: row, line_height: 0.0, request: 0 }
+    let blocks: [TranslationRegion; 4] = [empty; 4]
+    let output: [u8; 28] = [0; 28]
+    assert translation_plan(rows, text, 1, mut blocks, mut output) == 4
+    assert blocks[0].request == 0 && blocks[2].request == 0
+    assert blocks[0].line.y == 0.0 && blocks[2].line.y == 80.0
+    assert blocks[1].request == 0xFFFFFFFF && blocks[3].request == 0xFFFFFFFF
+    assert std.bytes.eq(output, text)
+    assert translation_plan(rows, text, 0, mut blocks, mut output) == 4
+    assert blocks[1].request == 1 && blocks[2].request == 0 && blocks[3].request == 2
+    assert translation_plan(rows, text, 1, mut blocks, mut output[..27]) == 0
+    assert translation_plan(rows, text, 1, mut blocks[..2], mut output) == 0
+    assert translation_plan(rows, "short", 1, mut blocks, mut output) == 0
+}
+
+test "OCR clips to the picture and normalizes both dark and light backgrounds" {
+    let row = TextLine { x: 0.0, y: 0.0, width: 2.0, height: 2.0, start: 0, length: 0 }
+    let crop = line_crop(row, 2, 2)
+    assert crop.left == 0 && crop.top == 0 && crop.right == 2 && crop.bottom == 2
+    let pixels: Vec<u8> = Vec.filled(24, 0)
+    for i in 12..20u64 { pixels[i] = 255 }
+    let scratch: Vec<u8> = []
+    assert prepare_line(pixels, 12, crop, mut scratch) == 60
+    assert scratch.len() == 3600 && scratch[0] == 255 && scratch[3599] == 0
+    for i in 0..pixels.len() { pixels[i] = 255 - pixels[i] }
+    assert prepare_line(pixels, 12, crop, mut scratch) == 60
+    assert scratch[0] == 255 && scratch[3599] == 0
+    assert prepare_line(pixels, 12, line_crop(row, 0, 0), mut scratch) == 0
+}

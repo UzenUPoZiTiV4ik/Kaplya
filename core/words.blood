@@ -29,11 +29,17 @@ priv fn continues_sentence(previous: TextLine, next: TextLine, last_byte: u8) ->
 /// which translates far better than cut ones.
 pub fn join_lines(lines: [TextLine], text: [u8], flow: bool) -> Vec<u8> {
     let joined: Vec<u8> = []
+    append_lines(lines, text, flow, mut joined)
+    joined
+}
+
+priv fn append_lines(lines: [TextLine], text: [u8], flow: bool, mut joined: Vec<u8>) {
+    let base = joined.len()
     for i in 0..lines.len() {
         let line = lines[i]
         let start = line.start.to_u64()
         let end = start + line.length.to_u64()
-        if i > 0 && joined.len() > 0 {
+        if i > 0 && joined.len() > base {
             let previous = lines[i - 1]
             let previous_bottom = previous.y + previous.height
             let shared = std.f32.min(previous_bottom, line.y + line.height) - std.f32.max(previous.y, line.y)
@@ -56,26 +62,74 @@ pub fn join_lines(lines: [TextLine], text: [u8], flow: bool) -> Vec<u8> {
         }
         joined.push_bytes(text[start..end])
     }
-    joined
 }
 
-/// Gives every line the number of its block. Lines of one wrapped sentence share a block.
-@export("kaplya_group_lines")
-pub fn export_group_lines(lines: [TextLine], text: [u8], mut out: [u32]) -> u32 {
-    if lines.len() == 0 || out.len() < lines.len() { return 0 }
-    let block: u32 = 0
-    out[0] = 0
-    for i in 1..lines.len() {
-        let previous = lines[i - 1]
-        let next = lines[i]
-        let gap = next.y - previous.y - previous.height
-        let stacked = next.y > previous.y && gap < previous.height * 0.9 && gap > -previous.height * 0.5
-        let last_byte: u8 = ' '
-        if previous.length > 0 { last_byte = text[(previous.start + previous.length - 1).to_u64()] }
-        if !stacked || !continues_sentence(previous, next, last_byte) { block += 1 }
-        out[i] = block
+priv fn wrapped(previous: TextLine, next: TextLine, text: [u8]) -> bool {
+    let gap = next.y - previous.y - previous.height
+    if next.y <= previous.y || gap >= previous.height * 0.9 || gap <= -previous.height * 0.5 { return false }
+    let end = previous.start.to_u64() + previous.length.to_u64()
+    let last: u8 = if previous.length > 0 { text[end - 1] } else { ' ' }
+    continues_sentence(previous, next, last)
+}
+
+@repr(C) @derive(Copy)
+pub struct TranslationRegion {
+    pub line: TextLine
+    pub line_height: f32
+    pub request: u32
+}
+
+/// Plan geometry and translation together. Identical sentences share one request but
+/// keep their own positions. Numbers and non-Cyrillic labels bypass the Kazakh model.
+@export("kaplya_translation_plan")
+pub fn translation_plan(lines: [TextLine], text: [u8], kazakh: u32,
+                        mut regions: [TranslationRegion], mut output: [u8]) -> u64 {
+    if regions.len() < lines.len() { return 0 }
+    for line in lines {
+        if line.start.to_u64() + line.length.to_u64() > text.len() { return 0 }
     }
-    block + 1
+    let joined: Vec<u8> = Vec.with_capacity(text.len() + lines.len())
+    let requests = Map.new<str, u32>()
+    let first: u64 = 0
+    let count: u64 = 0
+    while first < lines.len() {
+        let box = lines[first]
+        let height = box.height
+        let end = first + 1
+        while end < lines.len() && wrapped(lines[end - 1], lines[end], text) {
+            let next = lines[end]
+            let right = std.f32.max(box.x + box.width, next.x + next.width)
+            let bottom = std.f32.max(box.y + box.height, next.y + next.height)
+            box.x = std.f32.min(box.x, next.x)
+            box.width = right - box.x
+            box.height = bottom - box.y
+            height += next.height
+            end += 1
+        }
+
+        let start = joined.len()
+        append_lines(lines[first..end], text, true, mut joined)
+        box.start = start.to_u32()
+        box.length = (joined.len() - start).to_u32()
+        let bytes = joined[start..]
+        let request: u32 = 0xFFFFFFFF
+        if bytes.len() > 0 && (kazakh == 0 || has_cyrillic(bytes)) {
+            let key = std.text.from_utf8_slice(bytes) ?? { return 0 }
+            match requests.lookup(key) {
+                .Some(id) => { request = id }
+                .None => {
+                    request = requests.len().to_u32()
+                    requests.insert(move key, request)
+                }
+            }
+        }
+        regions[count] = TranslationRegion { line: box, line_height: height / (end - first).to_f32(), request }
+        first = end
+        count += 1
+    }
+    if joined.len() > output.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut output, joined)
+    count
 }
 
 /// Fills `out` as far as it goes and returns the whole length.
